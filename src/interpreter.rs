@@ -45,13 +45,13 @@ impl<'py> Interpreter<'py> {
             .ok_or(PyKeyError::new_err("Tried to read unknown variable"))
     }
 
-    /// Read multiple values from the interpreter environment and return read-only references.
-    fn read(&self, vars: &[Var]) -> Result<Box<[&JaxprValue<'py>]>, PyErr> {
-        Ok(vars
-            .iter()
-            .map(|var| self.read_one(var))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_boxed_slice())
+    /// Read multiple values from the interpreter environment, returning an iterator of read-only
+    /// references. The iterator is lazy, so no intermediate collection is allocated.
+    fn read<'s>(
+        &'s self,
+        vars: &'s [Var],
+    ) -> impl Iterator<Item = Result<&'s JaxprValue<'py>, PyErr>> {
+        vars.iter().map(|var| self.read_one(var))
     }
 
     /// Depending on the value of `atom`, either read the associated value from the interpreter
@@ -105,24 +105,31 @@ impl<'py> Interpreter<'py> {
         self.env.insert(var.count, val);
     }
 
-    /// Write multiple values into the interpreter environment, giving up ownership.
-    fn write(&mut self, vars: &[Var], vals: impl Iterator<Item = JaxprValue<'py>>) {
+    /// Write multiple values into the interpreter environment, giving up ownership. The values
+    /// are allowed to be fallible so that lazy iterators of read results can be passed in
+    /// directly, and the first error encountered is returned.
+    fn write(
+        &mut self,
+        vars: &[Var],
+        vals: impl Iterator<Item = Result<JaxprValue<'py>, PyErr>>,
+    ) -> Result<(), PyErr> {
         for (var, val) in zip(vars, vals) {
-            self.write_one(var, val);
+            self.write_one(var, val?);
         }
+        Ok(())
     }
 
     /// Evaluate a Jaxpr using a new interpreter, and return the output values.
     pub fn eval_jaxpr(
         jaxpr: &'py Jaxpr<'py>,
-        consts: impl Iterator<Item = ArrayViewD<'py, f64>>,
-        args: impl Iterator<Item = ArrayViewD<'py, f64>>,
+        consts: impl Iterator<Item = Result<JaxprValue<'py>, PyErr>>,
+        args: impl Iterator<Item = Result<JaxprValue<'py>, PyErr>>,
     ) -> Result<Box<[ArrayD<f64>]>, PyErr> {
         let mut interpreter = Interpreter::new();
 
         // Write args and consts into the env.
-        interpreter.write(&jaxpr.constvars, consts.map(JaxprValue::from));
-        interpreter.write(&jaxpr.invars, args.map(JaxprValue::from));
+        interpreter.write(&jaxpr.constvars, consts)?;
+        interpreter.write(&jaxpr.invars, args)?;
 
         // Loop over equations, executing each one.
         for eqn in jaxpr.eqns.iter() {

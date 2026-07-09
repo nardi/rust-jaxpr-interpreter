@@ -37,8 +37,8 @@ mod rust_jaxpr_interpreter {
         // Convert the input arguments to array views and evaluate the Jaxpr.
         let out_arrs = Interpreter::eval_jaxpr(
             &jaxpr,
-            consts.iter().map(|arr| arr.as_array()),
-            args.iter().map(|arr| arr.as_array()),
+            consts.iter().map(|arr| Ok(arr.as_array().into())),
+            args.iter().map(|arr| Ok(arr.as_array().into())),
         )?;
 
         // Convert the outputs to a list of Numpy arrays to match the `eval_jaxpr` API.
