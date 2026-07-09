@@ -1,39 +1,17 @@
 use std::{collections::HashMap, iter::zip};
 
 use enum_dispatch::enum_dispatch;
-use ndarray::{ArrayD, ArrayViewD};
+use ndarray::{ArrayD, ArrayViewD, CowArray, IxDyn};
 use numpy::PyArrayMethods;
 use pyo3::{PyErr, exceptions::PyKeyError};
 
 use crate::jaxpr::{Atom, Jaxpr, UnknownEqn, Var};
 
 /// Values used in Jaxprs come in two variants: external values living in the Python interpreter,
-/// and local values we have calculated ourselves. These need to be handled differently, because
-/// they are external values are unowned while local values are owned.
-#[derive(Debug)]
-enum JaxprValue<'py> {
-    External(ArrayViewD<'py, f64>),
-    Local(ArrayD<f64>),
-}
-
-impl<'py> JaxprValue<'py> {
-    /// Create a view over the inner value.
-    pub fn view(&self) -> ArrayViewD<'_, f64> {
-        match self {
-            JaxprValue::External(view) => view.clone(),
-            JaxprValue::Local(arr) => arr.view(),
-        }
-    }
-
-    /// Retrieve an owned version of the inner value, either by copying or consuming it. self is
-    /// consumed in the process.
-    pub fn to_owned(self) -> ArrayD<f64> {
-        match self {
-            JaxprValue::External(view) => view.to_owned(),
-            JaxprValue::Local(arr) => arr,
-        }
-    }
-}
+/// and local values we have calculated ourselves. External values are unowned views while local
+/// values are owned arrays. `CowArray` represents exactly this distinction, so we use it directly.
+/// Both views and owned arrays can be converted into it with `JaxprValue::from`.
+type JaxprValue<'py> = CowArray<'py, f64, IxDyn>;
 
 #[enum_dispatch(JaxprEqn)]
 pub trait EvalJaxprEqn<'py> {
@@ -108,7 +86,7 @@ impl<'py> Interpreter<'py> {
     /// environment or return an owned copy of the literal value stored within.
     fn take_or_resolve_one(&mut self, atom: &'py Atom<'py>) -> Result<ArrayD<f64>, PyErr> {
         match atom {
-            Atom::Var(var) => Ok(self.take_one(var)?.to_owned()),
+            Atom::Var(var) => Ok(self.take_one(var)?.into_owned()),
             Atom::Literal(lit) => Ok(lit.val.to_owned_array()),
         }
     }
@@ -143,8 +121,8 @@ impl<'py> Interpreter<'py> {
         let mut interpreter = Interpreter::new();
 
         // Write args and consts into the env.
-        interpreter.write(&jaxpr.constvars, consts.map(JaxprValue::External));
-        interpreter.write(&jaxpr.invars, args.map(JaxprValue::External));
+        interpreter.write(&jaxpr.constvars, consts.map(JaxprValue::from));
+        interpreter.write(&jaxpr.invars, args.map(JaxprValue::from));
 
         // Loop over equations, executing each one.
         for eqn in jaxpr.eqns.iter() {

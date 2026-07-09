@@ -18,7 +18,7 @@ impl<'py> EvalJaxprEqn<'py> for HigherOrderJaxprEqn<'py> {
         let outvals = Interpreter::eval_jaxpr(&self.params.jaxpr, consts, args)?;
         interpreter.write(
             &self.outvars,
-            outvals.into_iter().map(|arr| JaxprValue::Local(arr)),
+            outvals.into_iter().map(|arr| JaxprValue::from(arr)),
         );
         Ok(())
     }

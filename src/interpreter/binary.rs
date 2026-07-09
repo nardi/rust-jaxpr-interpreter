@@ -15,7 +15,7 @@ impl<'py> EvalJaxprEqn<'py> for BinaryJaxprEqn<'py> {
     fn eval_eqn(&'py self, interpreter: &mut Interpreter<'py>) -> Result<(), PyErr> {
         interpreter.write_one(
             &self.outvars[0],
-            JaxprValue::Local({
+            JaxprValue::from({
                 let invals = interpreter.read_or_resolve(&self.invars)?;
                 self.primitive.eval_primitive(&invals[0], &invals[1])
             }),

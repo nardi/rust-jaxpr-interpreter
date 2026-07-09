@@ -15,7 +15,7 @@ impl<'py> EvalJaxprEqn<'py> for UnaryJaxprEqn {
     fn eval_eqn(&'py self, interpreter: &mut Interpreter<'py>) -> Result<(), PyErr> {
         interpreter.write_one(
             &self.outvars[0],
-            JaxprValue::Local(
+            JaxprValue::from(
                 self.primitive
                     .eval_primitive(interpreter.read_one(&self.invars[0])?.view()),
             ),
