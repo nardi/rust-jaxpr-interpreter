@@ -13,7 +13,7 @@ use crate::interpreter::{EvalJaxprEqn, Interpreter};
 #[allow(dead_code)]
 #[derive(Debug, FromPyObject)]
 pub struct ShapedArray {
-    pub shape: BoxedSlice<i32>,
+    pub shape: BoxedSlice<usize>,
 }
 
 #[allow(dead_code)]
