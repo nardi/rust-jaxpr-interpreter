@@ -42,9 +42,14 @@ pub trait EvalJaxprEqn<'py> {
 }
 
 /// A simple Jaxpr interpreter. Stores in- and output values in a HashMap.
+///
+/// The environment is keyed by the variable count rather than the full `Var`. Variable counts are
+/// unique within a single Jaxpr, and every (nested) Jaxpr is evaluated with a fresh interpreter,
+/// so the count alone identifies a variable. This avoids cloning the `Var` (including the heap
+/// allocated shape inside its abstract value) on every write.
 #[derive(Debug)]
 pub struct Interpreter<'py> {
-    env: HashMap<Var, JaxprValue<'py>>,
+    env: HashMap<isize, JaxprValue<'py>>,
 }
 
 impl<'py> Interpreter<'py> {
@@ -58,7 +63,7 @@ impl<'py> Interpreter<'py> {
     /// Read a single value from the interpreter environment and return a read-only reference.
     fn read_one(&self, var: &Var) -> Result<&JaxprValue<'py>, PyErr> {
         self.env
-            .get(var)
+            .get(&var.count)
             .ok_or(PyKeyError::new_err("Tried to read unknown variable"))
     }
 
@@ -95,7 +100,7 @@ impl<'py> Interpreter<'py> {
     /// Take a single value from the interpreter environment (with ownership).
     fn take_one(&mut self, var: &Var) -> Result<JaxprValue<'py>, PyErr> {
         self.env
-            .remove(var)
+            .remove(&var.count)
             .ok_or(PyKeyError::new_err("Tried to take unknown variable"))
     }
 
@@ -119,7 +124,7 @@ impl<'py> Interpreter<'py> {
 
     /// Write a single value into the interpreter environment, giving up ownership.
     fn write_one(&mut self, var: &Var, val: JaxprValue<'py>) {
-        self.env.insert(var.clone(), val);
+        self.env.insert(var.count, val);
     }
 
     /// Write multiple values into the interpreter environment, giving up ownership.

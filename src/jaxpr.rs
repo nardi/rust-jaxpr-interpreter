@@ -8,17 +8,22 @@ use crate::boxed_slice::BoxedSlice;
 // separation of the IR and the interpreter.
 use crate::interpreter::{EvalJaxprEqn, Interpreter};
 
-#[derive(Debug, FromPyObject, Eq, PartialEq, Hash, Clone)]
+// The abstract value fields are currently only used for debug output, but they will be needed
+// again once the interpreter checks dtypes and shapes.
+#[allow(dead_code)]
+#[derive(Debug, FromPyObject)]
 pub struct ShapedArray {
     pub shape: BoxedSlice<i32>,
 }
 
-#[derive(Debug, FromPyObject, Eq, PartialEq, Hash, Clone)]
+#[allow(dead_code)]
+#[derive(Debug, FromPyObject)]
 pub enum AbstractValue {
     ShapedArray(ShapedArray),
 }
 
-#[derive(Debug, FromPyObject, Eq, PartialEq, Hash, Clone)]
+#[allow(dead_code)]
+#[derive(Debug, FromPyObject)]
 pub struct Var {
     pub count: isize,
     pub aval: AbstractValue,
