@@ -1,4 +1,4 @@
-use ndarray::{ArrayD, CowArray, IxDyn, Zip};
+use ndarray::{ArrayD, Axis, CowArray, IxDyn, Zip};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyArrayDyn};
 use pyo3::{exceptions::PyTypeError, prelude::*};
 
@@ -200,6 +200,34 @@ where
     Ok(Zip::from(&lhs_view)
         .and(&rhs_view)
         .map_collect(|&lhs_element, &rhs_element| combine(lhs_element, rhs_element)))
+}
+
+/// Reduce an array over the given axes by repeatedly combining elements, starting from an
+/// identity value. The identity is used so that reducing over an empty axis returns it. The
+/// reduced axes are removed from the result, matching the JAX reduction primitives.
+pub fn reduce_axes<T>(
+    array: &CowArray<T, IxDyn>,
+    axes: &[usize],
+    identity: T,
+    combine: impl Fn(T, T) -> T,
+) -> ArrayD<T>
+where
+    T: Copy,
+{
+    // Remove axes from highest to lowest, so that removing one does not shift the indices of the
+    // axes still to be removed.
+    let mut sorted_axes = axes.to_vec();
+    sorted_axes.sort_unstable_by(|left, right| right.cmp(left));
+
+    let mut result = array.to_owned();
+    for axis in sorted_axes {
+        result = result.map_axis(Axis(axis), |lane| {
+            lane.iter()
+                .copied()
+                .fold(identity, |accumulator, element| combine(accumulator, element))
+        });
+    }
+    result
 }
 
 /// Evaluate a dtype-generic expression on a numeric value, wrapping the result in the same

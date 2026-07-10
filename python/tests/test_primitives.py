@@ -147,3 +147,30 @@ def test_convert_element_type(source, target):
         np.float64,
     )
     assert_matches_jax(lambda x: x.astype(target), source, enable_x64=enable_x64)
+
+
+REDUCE_MATRIX = np.array([[1.0, 5.0, -2.0], [3.0, 0.0, 4.0]], dtype=np.float32)
+REDUCE_INT_MATRIX = np.array([[1, 5, -2], [3, 0, 4]], dtype=np.int32)
+
+
+@pytest.mark.parametrize("axis", [None, 0, 1, (0, 1)])
+def test_reduce_sum(axis):
+    assert_matches_jax(lambda x: jnp.sum(x, axis=axis), REDUCE_MATRIX)
+    assert_matches_jax(lambda x: jnp.sum(x, axis=axis), REDUCE_INT_MATRIX)
+
+
+@pytest.mark.parametrize("axis", [None, 0, 1])
+def test_reduce_max(axis):
+    assert_matches_jax(lambda x: jnp.max(x, axis=axis), REDUCE_MATRIX)
+    assert_matches_jax(lambda x: jnp.max(x, axis=axis), REDUCE_INT_MATRIX)
+
+
+def test_reduce_max_propagates_nan():
+    x = np.array([1.0, np.nan, 3.0], dtype=np.float32)
+    assert_matches_jax(lambda a: jnp.max(a), x)
+
+
+@pytest.mark.parametrize("axis", [None, 0, 1])
+def test_reduce_and(axis):
+    mask = np.array([[True, True, False], [True, True, True]])
+    assert_matches_jax(lambda x: jnp.all(x, axis=axis), mask)

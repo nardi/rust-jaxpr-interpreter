@@ -2,6 +2,7 @@ use enum_dispatch::enum_dispatch;
 use pyo3::{exceptions::PyTypeError, prelude::*};
 
 use super::{Atom, Var};
+use crate::boxed_slice::BoxedSlice;
 
 // These imports are necessary for enum_dispatch to work. TODO: figure out why, it kind of ruins the
 // separation of the IR and the interpreter.
@@ -28,6 +29,26 @@ pub struct ConvertElementTypePrimitive {
 impl ConvertElementTypePrimitive {
     pub const NAME: &'static str = "convert_element_type";
 }
+
+/// Define a reduction primitive struct carrying the axes to reduce over, together with the name of
+/// the JAX primitive it corresponds to. The axes are extracted from the `axes` parameter.
+macro_rules! reduction_primitive {
+    ($struct_name:ident, $primitive_name:literal) => {
+        #[derive(Debug, FromPyObject)]
+        #[pyo3(from_item_all)]
+        pub struct $struct_name {
+            pub axes: BoxedSlice<usize>,
+        }
+
+        impl $struct_name {
+            pub const NAME: &'static str = $primitive_name;
+        }
+    };
+}
+
+reduction_primitive!(ReduceSumPrimitive, "reduce_sum");
+reduction_primitive!(ReduceMaxPrimitive, "reduce_max");
+reduction_primitive!(ReduceAndPrimitive, "reduce_and");
 
 /// Define a parameterless (marker) unary primitive struct together with the name of the JAX
 /// primitive it corresponds to.
@@ -59,6 +80,9 @@ marker_primitive!(IsFinitePrimitive, "is_finite");
 pub enum UnaryJaxprPrimitive {
     IntegerPow(IntegerPowPrimitive),
     ConvertElementType(ConvertElementTypePrimitive),
+    ReduceSum(ReduceSumPrimitive),
+    ReduceMax(ReduceMaxPrimitive),
+    ReduceAnd(ReduceAndPrimitive),
     Sin(SinPrimitive),
     Tanh(TanhPrimitive),
     Sinh(SinhPrimitive),
@@ -91,6 +115,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for UnaryJaxprEqn<'py> {
                 let new_dtype = params.get_item("new_dtype")?.extract()?;
                 UnaryJaxprPrimitive::ConvertElementType(ConvertElementTypePrimitive { new_dtype })
             }
+            ReduceSumPrimitive::NAME => UnaryJaxprPrimitive::ReduceSum(params.extract()?),
+            ReduceMaxPrimitive::NAME => UnaryJaxprPrimitive::ReduceMax(params.extract()?),
+            ReduceAndPrimitive::NAME => UnaryJaxprPrimitive::ReduceAnd(params.extract()?),
             SinPrimitive::NAME => UnaryJaxprPrimitive::Sin(SinPrimitive),
             TanhPrimitive::NAME => UnaryJaxprPrimitive::Tanh(TanhPrimitive),
             SinhPrimitive::NAME => UnaryJaxprPrimitive::Sinh(SinhPrimitive),

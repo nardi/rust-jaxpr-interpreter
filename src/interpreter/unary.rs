@@ -4,11 +4,12 @@ use pyo3::{
     exceptions::{PyTypeError, PyValueError},
 };
 
-use crate::dtype::{DType, DynValue, dispatch_unary_float, dispatch_unary_numeric};
+use crate::dtype::{DType, DynValue, dispatch_unary_float, dispatch_unary_numeric, reduce_axes};
 use crate::jaxpr::unary::{
     AbsPrimitive, ConvertElementTypePrimitive, CopyPrimitive, ExpPrimitive, IntegerPowPrimitive,
-    IsFinitePrimitive, LogPrimitive, NegPrimitive, NotPrimitive, SinPrimitive, SinhPrimitive,
-    SqrtPrimitive, TanhPrimitive, UnaryJaxprEqn,
+    IsFinitePrimitive, LogPrimitive, NegPrimitive, NotPrimitive, ReduceAndPrimitive,
+    ReduceMaxPrimitive, ReduceSumPrimitive, SinPrimitive, SinhPrimitive, SqrtPrimitive,
+    TanhPrimitive, UnaryJaxprEqn,
 };
 
 use super::{EvalJaxprEqn, Interpreter};
@@ -106,6 +107,89 @@ impl EvalUnaryJaxprPrimitive for ConvertElementTypePrimitive {
             DynValue::F64(array) => convert_from_numeric!(array, target, 0.0f64),
         };
         Ok(result)
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for ReduceSumPrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        match value {
+            DynValue::I32(array) => Ok(DynValue::I32(
+                reduce_axes(array, &self.axes, 0, |a, b| a + b).into(),
+            )),
+            DynValue::I64(array) => Ok(DynValue::I64(
+                reduce_axes(array, &self.axes, 0, |a, b| a + b).into(),
+            )),
+            DynValue::F32(array) => Ok(DynValue::F32(
+                reduce_axes(array, &self.axes, 0.0, |a, b| a + b).into(),
+            )),
+            DynValue::F64(array) => Ok(DynValue::F64(
+                reduce_axes(array, &self.axes, 0.0, |a, b| a + b).into(),
+            )),
+            other => Err(PyTypeError::new_err(format!(
+                "Primitive `{}` is not supported for dtype `{}`",
+                ReduceSumPrimitive::NAME,
+                other.dtype().name()
+            ))),
+        }
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for ReduceMaxPrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        // Floating point maxima propagate NaN and start from negative infinity, integer maxima use
+        // ordinary ordering and start from the smallest representable value.
+        match value {
+            DynValue::I32(array) => Ok(DynValue::I32(
+                reduce_axes(array, &self.axes, i32::MIN, |a, b| a.max(b)).into(),
+            )),
+            DynValue::I64(array) => Ok(DynValue::I64(
+                reduce_axes(array, &self.axes, i64::MIN, |a, b| a.max(b)).into(),
+            )),
+            DynValue::F32(array) => Ok(DynValue::F32(
+                reduce_axes(array, &self.axes, f32::NEG_INFINITY, |a, b| {
+                    if a >= b {
+                        a
+                    } else if a < b {
+                        b
+                    } else {
+                        f32::NAN
+                    }
+                })
+                .into(),
+            )),
+            DynValue::F64(array) => Ok(DynValue::F64(
+                reduce_axes(array, &self.axes, f64::NEG_INFINITY, |a, b| {
+                    if a >= b {
+                        a
+                    } else if a < b {
+                        b
+                    } else {
+                        f64::NAN
+                    }
+                })
+                .into(),
+            )),
+            other => Err(PyTypeError::new_err(format!(
+                "Primitive `{}` is not supported for dtype `{}`",
+                ReduceMaxPrimitive::NAME,
+                other.dtype().name()
+            ))),
+        }
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for ReduceAndPrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        match value {
+            DynValue::Bool(array) => Ok(DynValue::Bool(
+                reduce_axes(array, &self.axes, true, |a, b| a && b).into(),
+            )),
+            other => Err(PyTypeError::new_err(format!(
+                "Primitive `{}` is not supported for dtype `{}`",
+                ReduceAndPrimitive::NAME,
+                other.dtype().name()
+            ))),
+        }
     }
 }
 
