@@ -10,20 +10,26 @@ In the future, it would also be interesting to explore execution of [shape-polym
 
 - The basic Jaxpr data model and parsing from Python data structures via PyO3.
 - A basic interpreter in the vein of `jax.core.eval_jaxpr`.
-- A few test primitives: `integer_pow`, `sin`, `add`, `mul`.
-- Higher-order primitives that evaluate another Jaxpr: `jit` and `custom_jvp_call`.
 - Native support for arrays with dtypes `bool`, `int32`, `int64`, `float32` and `float64`. Dtypes are checked strictly: passing an argument whose dtype differs from the corresponding input annotation of the Jaxpr raises a `TypeError` instead of casting.
+- Unary elementwise primitives: `integer_pow`, `sin`, `tanh`, `sinh`, `exp`, `log`, `sqrt`, `abs`, `neg`, `copy`, `not` and `is_finite`.
+- Binary elementwise primitives: `add`, `sub`, `mul`, `div`, `max`, `lt`, `eq`, `and` and `or`, with numpy-style broadcasting.
+- The `convert_element_type` cast between any pair of supported dtypes.
+- Reductions: `reduce_sum`, `reduce_max` and `reduce_and`.
+- Shape manipulation: `broadcast_in_dim`.
+- Selection and control flow: `select_n` (boolean predicate, two cases), `while` and `cond`.
+- Higher-order primitives that evaluate another Jaxpr: `jit` and `custom_jvp_call`.
 
-Not much, but having the basic structure already gives a good starting point for further extension :)
+Not everything, but having the basic structure already gives a good starting point for further extension :)
 
 Current limitations are:
 - Dtypes other than the five listed above (unsigned integers, `float16`, complex numbers) are not supported.
+- Only a subset of primitives is implemented. Programs that use others (for example the linear-algebra and indexing primitives needed by libraries like [Optimistix](https://github.com/patrick-kidger/optimistix)) will not run yet.
 
 ## To-do list (or roadmap if you want to be fancy)
 
 1. Collect a few interesting test cases (maybe simple examples from higher level JAX-based libraries like [Flax](https://flax.readthedocs.io/en/v0.8.1/examples/index.html)).
-2. Implement all unary and binary primitives that have straightforward equivalents in `ndarray`.
-3. Implement control logic primitives like `cond` and `select` (using the native boolean arrays).
+2. ~~Implement all unary and binary primitives that have straightforward equivalents in `ndarray`.~~ Done for the common ones!
+3. ~~Implement control logic primitives like `cond` and `select`.~~ Done!
 4. Implement indexing primitives like `gather` (using the native integer arrays).
 5. ~~Implement type-generic arrays and operations to natively support integer and boolean arrays (and possibly `f32`).~~ Done!
 6. Keep going until all the test cases run!
