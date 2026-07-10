@@ -188,3 +188,24 @@ def test_reduce_and(axis):
 )
 def test_broadcast_in_dim(f, x):
     assert_matches_jax(f, x)
+
+
+def test_select_n_float():
+    cond = np.array([True, False, True, False])
+    a = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
+    b = np.array([-1.0, -2.0, -3.0, -4.0], dtype=np.float32)
+    assert_matches_jax(lambda c, x, y: jnp.where(c, x, y), cond, a, b)
+
+
+def test_select_n_int():
+    cond = np.array([True, False, True])
+    a = np.array([10, 20, 30], dtype=np.int32)
+    b = np.array([-1, -2, -3], dtype=np.int32)
+    assert_matches_jax(lambda c, x, y: jnp.where(c, x, y), cond, a, b)
+
+
+def test_select_n_scalar_condition_broadcasts():
+    # A scalar condition is broadcast by JAX to the operand shape before select_n runs.
+    a = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    b = np.array([4.0, 5.0, 6.0], dtype=np.float32)
+    assert_matches_jax(lambda x, y: jnp.where(x < 2.0, x, y), a, b)

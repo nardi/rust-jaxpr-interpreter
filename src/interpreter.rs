@@ -176,4 +176,5 @@ impl<'py> EvalJaxprEqn<'py> for UnknownEqn<'py> {
 
 pub mod binary;
 pub mod higher_order;
+pub mod select_n;
 pub mod unary;

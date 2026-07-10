@@ -242,6 +242,33 @@ where
     Ok(broadcasted.to_owned())
 }
 
+/// Select elementwise between two arrays according to a boolean predicate array, taking the value
+/// from `case_true` where the predicate is true and from `case_false` where it is false. All three
+/// arrays must have the same shape, which the `select_n` primitive guarantees.
+pub fn select_elementwise<T>(
+    predicate: &CowArray<bool, IxDyn>,
+    case_false: &CowArray<T, IxDyn>,
+    case_true: &CowArray<T, IxDyn>,
+) -> PyResult<ArrayD<T>>
+where
+    T: Copy,
+{
+    if predicate.shape() != case_false.shape() || case_false.shape() != case_true.shape() {
+        return Err(PyValueError::new_err(format!(
+            "select_n requires all operands to have the same shape, got {:?}, {:?} and {:?}",
+            predicate.shape(),
+            case_false.shape(),
+            case_true.shape()
+        )));
+    }
+    Ok(Zip::from(predicate)
+        .and(case_false)
+        .and(case_true)
+        .map_collect(|&chosen, &false_value, &true_value| {
+            if chosen { true_value } else { false_value }
+        }))
+}
+
 /// Reduce an array over the given axes by repeatedly combining elements, starting from an
 /// identity value. The identity is used so that reducing over an empty axis returns it. The
 /// reduced axes are removed from the result, matching the JAX reduction primitives.

@@ -148,10 +148,12 @@ pub struct UnknownEqn<'py> {
 
 pub mod binary;
 pub mod higher_order;
+pub mod select_n;
 pub mod unary;
 
 use binary::BinaryJaxprEqn;
 use higher_order::HigherOrderJaxprEqn;
+use select_n::SelectNJaxprEqn;
 use unary::UnaryJaxprEqn;
 
 #[derive(Debug, FromPyObject)]
@@ -159,6 +161,7 @@ use unary::UnaryJaxprEqn;
 pub enum JaxprEqn<'py> {
     Unary(UnaryJaxprEqn<'py>),
     Binary(BinaryJaxprEqn<'py>),
+    SelectN(SelectNJaxprEqn<'py>),
     HigherOrder(HigherOrderJaxprEqn<'py>),
     Unknown(UnknownEqn<'py>),
 }
