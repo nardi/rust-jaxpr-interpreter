@@ -29,7 +29,18 @@ impl<'a, 'py> FromPyObject<'a, 'py> for DType {
     type Error = PyErr;
 
     fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
-        let descriptor = obj.cast::<PyArrayDescr>()?;
+        // Usually the object is already a Numpy dtype descriptor. If it is not (for example a
+        // Python type or a string coming from a primitive parameter), fall back to normalising it
+        // with `numpy.dtype(obj)`.
+        let descriptor = match obj.cast::<PyArrayDescr>() {
+            Ok(descriptor) => descriptor.to_owned(),
+            Err(_) => obj
+                .py()
+                .import("numpy")?
+                .getattr("dtype")?
+                .call1((obj,))?
+                .cast_into::<PyArrayDescr>()?,
+        };
         // The kind is a single character code, for example b'b' for booleans, b'i' for signed
         // integers and b'f' for floating point numbers. Together with the item size in bytes it
         // uniquely determines each of the dtypes we support.

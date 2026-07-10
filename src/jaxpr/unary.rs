@@ -5,7 +5,7 @@ use super::{Atom, Var};
 
 // These imports are necessary for enum_dispatch to work. TODO: figure out why, it kind of ruins the
 // separation of the IR and the interpreter.
-use crate::dtype::DynValue;
+use crate::dtype::{DType, DynValue};
 use crate::interpreter::unary::EvalUnaryJaxprPrimitive;
 
 #[derive(Debug, FromPyObject, Eq, PartialEq)]
@@ -16,6 +16,17 @@ pub struct IntegerPowPrimitive {
 
 impl IntegerPowPrimitive {
     pub const NAME: &'static str = "integer_pow";
+}
+
+/// The `convert_element_type` primitive casts an array to a new dtype. The other parameters
+/// (`weak_type`, `sharding`) do not affect the concrete result and are ignored.
+#[derive(Debug)]
+pub struct ConvertElementTypePrimitive {
+    pub new_dtype: DType,
+}
+
+impl ConvertElementTypePrimitive {
+    pub const NAME: &'static str = "convert_element_type";
 }
 
 /// Define a parameterless (marker) unary primitive struct together with the name of the JAX
@@ -47,6 +58,7 @@ marker_primitive!(IsFinitePrimitive, "is_finite");
 #[enum_dispatch]
 pub enum UnaryJaxprPrimitive {
     IntegerPow(IntegerPowPrimitive),
+    ConvertElementType(ConvertElementTypePrimitive),
     Sin(SinPrimitive),
     Tanh(TanhPrimitive),
     Sinh(SinhPrimitive),
@@ -75,6 +87,10 @@ impl<'a, 'py> FromPyObject<'a, 'py> for UnaryJaxprEqn<'py> {
 
         let primitive = match primitive_name.as_str() {
             IntegerPowPrimitive::NAME => UnaryJaxprPrimitive::IntegerPow(params.extract()?),
+            ConvertElementTypePrimitive::NAME => {
+                let new_dtype = params.get_item("new_dtype")?.extract()?;
+                UnaryJaxprPrimitive::ConvertElementType(ConvertElementTypePrimitive { new_dtype })
+            }
             SinPrimitive::NAME => UnaryJaxprPrimitive::Sin(SinPrimitive),
             TanhPrimitive::NAME => UnaryJaxprPrimitive::Tanh(TanhPrimitive),
             SinhPrimitive::NAME => UnaryJaxprPrimitive::Sinh(SinhPrimitive),

@@ -4,11 +4,11 @@ use pyo3::{
     exceptions::{PyTypeError, PyValueError},
 };
 
-use crate::dtype::{DynValue, dispatch_unary_float, dispatch_unary_numeric};
+use crate::dtype::{DType, DynValue, dispatch_unary_float, dispatch_unary_numeric};
 use crate::jaxpr::unary::{
-    AbsPrimitive, CopyPrimitive, ExpPrimitive, IntegerPowPrimitive, IsFinitePrimitive, LogPrimitive,
-    NegPrimitive, NotPrimitive, SinPrimitive, SinhPrimitive, SqrtPrimitive, TanhPrimitive,
-    UnaryJaxprEqn,
+    AbsPrimitive, ConvertElementTypePrimitive, CopyPrimitive, ExpPrimitive, IntegerPowPrimitive,
+    IsFinitePrimitive, LogPrimitive, NegPrimitive, NotPrimitive, SinPrimitive, SinhPrimitive,
+    SqrtPrimitive, TanhPrimitive, UnaryJaxprEqn,
 };
 
 use super::{EvalJaxprEqn, Interpreter};
@@ -70,6 +70,42 @@ impl EvalUnaryJaxprPrimitive for IntegerPowPrimitive {
                 other.dtype().name()
             ))),
         }
+    }
+}
+
+/// Cast a numeric source array to every possible target dtype. The zero value of the source type
+/// is supplied so that a conversion to boolean can compare each element against it.
+macro_rules! convert_from_numeric {
+    ($array:expr, $target:expr, $zero:expr) => {
+        match $target {
+            DType::Bool => DynValue::Bool($array.mapv(|element| element != $zero).into()),
+            DType::I32 => DynValue::I32($array.mapv(|element| element as i32).into()),
+            DType::I64 => DynValue::I64($array.mapv(|element| element as i64).into()),
+            DType::F32 => DynValue::F32($array.mapv(|element| element as f32).into()),
+            DType::F64 => DynValue::F64($array.mapv(|element| element as f64).into()),
+        }
+    };
+}
+
+impl EvalUnaryJaxprPrimitive for ConvertElementTypePrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        let target = self.new_dtype;
+        let result = match value {
+            // A boolean source cannot be cast to a float directly in Rust, so we route the
+            // conversion through an integer. Casting a boolean to an integer yields 0 or 1.
+            DynValue::Bool(array) => match target {
+                DType::Bool => DynValue::Bool(array.mapv(|element| element).into()),
+                DType::I32 => DynValue::I32(array.mapv(|element| element as i32).into()),
+                DType::I64 => DynValue::I64(array.mapv(|element| element as i64).into()),
+                DType::F32 => DynValue::F32(array.mapv(|element| element as i32 as f32).into()),
+                DType::F64 => DynValue::F64(array.mapv(|element| element as i32 as f64).into()),
+            },
+            DynValue::I32(array) => convert_from_numeric!(array, target, 0i32),
+            DynValue::I64(array) => convert_from_numeric!(array, target, 0i64),
+            DynValue::F32(array) => convert_from_numeric!(array, target, 0.0f32),
+            DynValue::F64(array) => convert_from_numeric!(array, target, 0.0f64),
+        };
+        Ok(result)
     }
 }
 

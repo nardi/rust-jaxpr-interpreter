@@ -126,3 +126,24 @@ def test_binary_bool(f):
 @pytest.mark.parametrize("f", [jnp.bitwise_and, jnp.bitwise_or])
 def test_binary_int_bitwise(f):
     assert_matches_jax(f, INT_LHS, INT_RHS)
+
+
+@pytest.mark.parametrize(
+    "source, target",
+    [
+        (np.array([0, 1, -3, 5], dtype=np.int32), np.float32),
+        (np.array([0, 1, -3, 5], dtype=np.int32), np.int64),
+        (np.array([0, 1, -3, 5], dtype=np.int32), np.bool_),
+        (np.array([0.0, 1.5, -3.2, 5.0], dtype=np.float32), np.int32),
+        (np.array([0.0, 1.5, -3.2, 5.0], dtype=np.float32), np.float64),
+        (np.array([0.0, 1.5, -3.2, 5.0], dtype=np.float32), np.bool_),
+        (np.array([True, False, True], dtype=np.bool_), np.int32),
+        (np.array([True, False, True], dtype=np.bool_), np.float32),
+    ],
+)
+def test_convert_element_type(source, target):
+    enable_x64 = target in (np.int64, np.float64) or source.dtype in (
+        np.int64,
+        np.float64,
+    )
+    assert_matches_jax(lambda x: x.astype(target), source, enable_x64=enable_x64)
