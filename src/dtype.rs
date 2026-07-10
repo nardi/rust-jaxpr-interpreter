@@ -110,6 +110,31 @@ impl<'a> DynValue<'a> {
         }
     }
 
+    /// Interpret the value as a single boolean scalar. Used to read the predicate of a `while`
+    /// loop condition. Errors if the value is not a single-element boolean array.
+    pub fn as_scalar_bool(&self) -> PyResult<bool> {
+        match self {
+            DynValue::Bool(array) => single_element(array),
+            other => Err(PyTypeError::new_err(format!(
+                "Expected a boolean scalar, but got a value of dtype `{}`",
+                other.dtype().name()
+            ))),
+        }
+    }
+
+    /// Interpret the value as a single integer scalar. Used to read the branch index of a `cond`.
+    /// Errors if the value is not a single-element integer array.
+    pub fn as_scalar_index(&self) -> PyResult<i64> {
+        match self {
+            DynValue::I32(array) => single_element(array).map(i64::from),
+            DynValue::I64(array) => single_element(array),
+            other => Err(PyTypeError::new_err(format!(
+                "Expected an integer scalar, but got a value of dtype `{}`",
+                other.dtype().name()
+            ))),
+        }
+    }
+
     /// Convert into a Numpy array, copying the data if the value was a view.
     pub fn into_pyarray<'py>(self, py: Python<'py>) -> Bound<'py, PyAny> {
         match self {
@@ -142,6 +167,22 @@ macro_rules! dispatch_unary_float {
             ))),
         }
     };
+}
+
+/// Read the single element out of a scalar (one-element) array. Errors if the array holds a
+/// different number of elements.
+fn single_element<T>(array: &CowArray<T, IxDyn>) -> PyResult<T>
+where
+    T: Copy,
+{
+    let mut elements = array.iter();
+    match (elements.next(), elements.next()) {
+        (Some(&element), None) => Ok(element),
+        _ => Err(PyValueError::new_err(format!(
+            "Expected a scalar (single-element) array, but got one of shape {:?}",
+            array.shape()
+        ))),
+    }
 }
 
 /// Compute the numpy-style broadcast of two shapes. Dimensions are aligned at the trailing end,

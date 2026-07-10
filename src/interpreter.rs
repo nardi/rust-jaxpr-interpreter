@@ -68,6 +68,22 @@ impl<'py> Interpreter<'py> {
             .into_boxed_slice())
     }
 
+    /// Read/resolve multiple atoms and return owned copies of their values, without removing
+    /// anything from the environment. The output lifetime is generic because the copies own their
+    /// data. This is used by control-flow primitives that need to keep the values across nested
+    /// Jaxpr evaluations while still writing back into the environment afterwards.
+    fn read_or_resolve_owned<'out>(
+        &self,
+        atoms: &'py [Atom<'py>],
+    ) -> Result<Box<[DynValue<'out>]>, PyErr> {
+        Ok(self
+            .read_or_resolve(atoms)?
+            .into_vec()
+            .into_iter()
+            .map(|value| value.into_owned())
+            .collect())
+    }
+
     /// Take a single value from the interpreter environment (with ownership).
     fn take_one(&mut self, var: &Var) -> Result<DynValue<'py>, PyErr> {
         self.env
@@ -143,14 +159,16 @@ impl<'py> Interpreter<'py> {
         Ok(())
     }
 
-    /// Evaluate a Jaxpr using a new interpreter, and return the output values. The outputs own
-    /// their data, so their lifetime is generic and independent of the inputs.
-    pub fn eval_jaxpr<'out>(
-        jaxpr: &'py Jaxpr<'py>,
-        consts: impl Iterator<Item = Result<DynValue<'py>, PyErr>>,
-        args: impl Iterator<Item = Result<DynValue<'py>, PyErr>>,
+    /// Evaluate a Jaxpr using a new interpreter, and return the output values. This creates its
+    /// own fresh interpreter and does not touch `self`, so the input lifetime `'input` is
+    /// independent of any outer interpreter. The outputs own their data, so their lifetime `'out`
+    /// is independent of the inputs as well.
+    pub fn eval_jaxpr<'input, 'out>(
+        jaxpr: &'input Jaxpr<'input>,
+        consts: impl Iterator<Item = Result<DynValue<'input>, PyErr>>,
+        args: impl Iterator<Item = Result<DynValue<'input>, PyErr>>,
     ) -> Result<Box<[DynValue<'out>]>, PyErr> {
-        let mut interpreter = Interpreter::new();
+        let mut interpreter: Interpreter<'input> = Interpreter::new();
 
         // Write args and consts into the env, checking that their dtypes match the type
         // annotations of the Jaxpr.
@@ -175,6 +193,7 @@ impl<'py> EvalJaxprEqn<'py> for UnknownEqn<'py> {
 }
 
 pub mod binary;
+pub mod control_flow;
 pub mod higher_order;
 pub mod select_n;
 pub mod unary;

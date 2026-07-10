@@ -78,13 +78,19 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyDynArray<'py> {
     type Error = PyErr;
 
     fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
-        // JAX sometimes provides custom TypedNdArray objects that act as empty iterators, which
-        // leads to incorrect conversion. By calling the __array__ method first (when present) we
-        // convert those to a proper Numpy array before extracting.
-        let array_obj = obj
-            .getattr("__array__")
-            .and_then(|array_method| array_method.call0())
-            .unwrap_or_else(|_| obj.to_owned());
+        // JAX represents literals with a few custom scalar and array types. Some (like
+        // TypedNdArray) act as empty iterators and must be converted with their __array__ method,
+        // while others (like TypedInt) have no __array__ method at all. We normalise both cases to
+        // a proper Numpy array, preserving the object's own dtype so that weakly typed literals do
+        // not get promoted to the platform default dtype.
+        let array_obj = match obj.getattr("__array__") {
+            Ok(array_method) => array_method.call0()?,
+            Err(_) => {
+                let numpy = obj.py().import("numpy")?;
+                let dtype = obj.getattr("dtype")?;
+                numpy.getattr("asarray")?.call1((obj, dtype))?
+            }
+        };
 
         // Choose the variant to extract based on the actual dtype of the array.
         let dtype: DType = array_obj.getattr("dtype")?.extract()?;
@@ -147,11 +153,13 @@ pub struct UnknownEqn<'py> {
 }
 
 pub mod binary;
+pub mod control_flow;
 pub mod higher_order;
 pub mod select_n;
 pub mod unary;
 
 use binary::BinaryJaxprEqn;
+use control_flow::{CondJaxprEqn, WhileJaxprEqn};
 use higher_order::HigherOrderJaxprEqn;
 use select_n::SelectNJaxprEqn;
 use unary::UnaryJaxprEqn;
@@ -162,6 +170,8 @@ pub enum JaxprEqn<'py> {
     Unary(UnaryJaxprEqn<'py>),
     Binary(BinaryJaxprEqn<'py>),
     SelectN(SelectNJaxprEqn<'py>),
+    While(WhileJaxprEqn<'py>),
+    Cond(CondJaxprEqn<'py>),
     HigherOrder(HigherOrderJaxprEqn<'py>),
     Unknown(UnknownEqn<'py>),
 }
