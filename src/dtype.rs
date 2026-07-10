@@ -1,4 +1,4 @@
-use ndarray::{CowArray, IxDyn};
+use ndarray::{ArrayD, CowArray, IxDyn, Zip};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyArrayDyn};
 use pyo3::{exceptions::PyTypeError, prelude::*};
 
@@ -130,6 +130,67 @@ macro_rules! dispatch_unary_float {
     };
 }
 
+/// Compute the numpy-style broadcast of two shapes. Dimensions are aligned at the trailing end,
+/// and each pair of sizes must be equal or have one side equal to 1, in which case the larger
+/// size is taken. A mismatch produces a `ValueError` naming the primitive.
+pub fn broadcast_shapes(
+    primitive_name: &str,
+    lhs_shape: &[usize],
+    rhs_shape: &[usize],
+) -> PyResult<Vec<usize>> {
+    let rank = lhs_shape.len().max(rhs_shape.len());
+    let mut result = Vec::with_capacity(rank);
+    for offset in 1..=rank {
+        let lhs_size = if offset <= lhs_shape.len() {
+            lhs_shape[lhs_shape.len() - offset]
+        } else {
+            1
+        };
+        let rhs_size = if offset <= rhs_shape.len() {
+            rhs_shape[rhs_shape.len() - offset]
+        } else {
+            1
+        };
+        let result_size = if lhs_size == rhs_size {
+            lhs_size
+        } else if lhs_size == 1 {
+            rhs_size
+        } else if rhs_size == 1 {
+            lhs_size
+        } else {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "Primitive `{}` received operands with incompatible shapes {:?} and {:?}",
+                primitive_name, lhs_shape, rhs_shape
+            )));
+        };
+        result.push(result_size);
+    }
+    result.reverse();
+    Ok(result)
+}
+
+/// Combine two arrays elementwise into a new owned array, broadcasting them to a common shape
+/// first (see `broadcast_shapes`). The element types are `Copy`, so elements are passed to
+/// `combine` by value.
+pub fn broadcast_zip<A, B, C>(
+    primitive_name: &str,
+    lhs: &CowArray<A, IxDyn>,
+    rhs: &CowArray<B, IxDyn>,
+    combine: impl Fn(A, B) -> C,
+) -> PyResult<ArrayD<C>>
+where
+    A: Copy,
+    B: Copy,
+{
+    let shape = broadcast_shapes(primitive_name, lhs.shape(), rhs.shape())?;
+    // Both broadcasts succeed because `shape` was computed to be compatible with both operands.
+    let lhs_view = lhs.broadcast(shape.clone()).expect("shape is broadcastable");
+    let rhs_view = rhs.broadcast(shape).expect("shape is broadcastable");
+    Ok(Zip::from(&lhs_view)
+        .and(&rhs_view)
+        .map_collect(|&lhs_element, &rhs_element| combine(lhs_element, rhs_element)))
+}
+
 /// Evaluate a dtype-generic expression on a numeric value, wrapping the result in the same
 /// variant as the input. A boolean input produces a `TypeError` naming the primitive.
 macro_rules! dispatch_unary_numeric {
@@ -185,6 +246,88 @@ macro_rules! dispatch_binary_numeric {
     };
 }
 
+/// Evaluate a comparison on two values of the same dtype, producing a boolean array. The
+/// comparison closure receives the two elements by value and returns a `bool`. Every dtype is
+/// supported, so this covers comparisons like `eq` and `lt` (booleans compare as `false < true`).
+macro_rules! dispatch_binary_compare {
+    ($primitive_name:expr, $lhs_value:expr, $rhs_value:expr, |$lhs:ident, $rhs:ident| $body:expr) => {
+        match ($lhs_value, $rhs_value) {
+            ($crate::dtype::DynValue::Bool(lhs), $crate::dtype::DynValue::Bool(rhs)) => {
+                Ok($crate::dtype::DynValue::Bool(
+                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
+                        .into(),
+                ))
+            }
+            ($crate::dtype::DynValue::I32(lhs), $crate::dtype::DynValue::I32(rhs)) => {
+                Ok($crate::dtype::DynValue::Bool(
+                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
+                        .into(),
+                ))
+            }
+            ($crate::dtype::DynValue::I64(lhs), $crate::dtype::DynValue::I64(rhs)) => {
+                Ok($crate::dtype::DynValue::Bool(
+                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
+                        .into(),
+                ))
+            }
+            ($crate::dtype::DynValue::F32(lhs), $crate::dtype::DynValue::F32(rhs)) => {
+                Ok($crate::dtype::DynValue::Bool(
+                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
+                        .into(),
+                ))
+            }
+            ($crate::dtype::DynValue::F64(lhs), $crate::dtype::DynValue::F64(rhs)) => {
+                Ok($crate::dtype::DynValue::Bool(
+                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
+                        .into(),
+                ))
+            }
+            (lhs_other, rhs_other) => Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "Primitive `{}` is not supported for dtypes `{}` and `{}`",
+                $primitive_name,
+                lhs_other.dtype().name(),
+                rhs_other.dtype().name()
+            ))),
+        }
+    };
+}
+
+/// Evaluate a bitwise or logical operation on two boolean or integer values of the same dtype,
+/// wrapping the result in that same variant. This covers `and` and `or`, which are logical on
+/// booleans and bitwise on integers, matching JAX. Floating point inputs produce a `TypeError`.
+macro_rules! dispatch_binary_bool_int {
+    ($primitive_name:expr, $lhs_value:expr, $rhs_value:expr, |$lhs:ident, $rhs:ident| $body:expr) => {
+        match ($lhs_value, $rhs_value) {
+            ($crate::dtype::DynValue::Bool(lhs), $crate::dtype::DynValue::Bool(rhs)) => {
+                Ok($crate::dtype::DynValue::Bool(
+                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
+                        .into(),
+                ))
+            }
+            ($crate::dtype::DynValue::I32(lhs), $crate::dtype::DynValue::I32(rhs)) => {
+                Ok($crate::dtype::DynValue::I32(
+                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
+                        .into(),
+                ))
+            }
+            ($crate::dtype::DynValue::I64(lhs), $crate::dtype::DynValue::I64(rhs)) => {
+                Ok($crate::dtype::DynValue::I64(
+                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
+                        .into(),
+                ))
+            }
+            (lhs_other, rhs_other) => Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "Primitive `{}` is not supported for dtypes `{}` and `{}`",
+                $primitive_name,
+                lhs_other.dtype().name(),
+                rhs_other.dtype().name()
+            ))),
+        }
+    };
+}
+
+pub(crate) use dispatch_binary_bool_int;
+pub(crate) use dispatch_binary_compare;
 pub(crate) use dispatch_binary_numeric;
 pub(crate) use dispatch_unary_float;
 pub(crate) use dispatch_unary_numeric;

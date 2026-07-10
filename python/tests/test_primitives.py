@@ -67,3 +67,62 @@ def test_not_int():
 def test_is_finite():
     x = np.array([1.0, np.inf, -np.inf, np.nan], dtype=np.float32)
     assert_matches_jax(jnp.isfinite, x)
+
+
+FLOAT_LHS = np.array([1.0, -2.0, 3.5, 0.0], dtype=np.float32)
+FLOAT_RHS = np.array([2.0, -2.0, 1.5, 4.0], dtype=np.float32)
+INT_LHS = np.array([7, -3, 4, 10], dtype=np.int32)
+INT_RHS = np.array([2, -3, 5, 3], dtype=np.int32)
+
+
+@pytest.mark.parametrize(
+    "f",
+    [
+        lambda a, b: a - b,
+        lambda a, b: a / b,
+        jnp.maximum,
+        jnp.less,
+        jnp.equal,
+    ],
+)
+def test_binary_float(f):
+    assert_matches_jax(f, FLOAT_LHS, FLOAT_RHS)
+
+
+@pytest.mark.parametrize(
+    "f",
+    [
+        lambda a, b: a - b,
+        # `jax.lax.div` truncates toward zero for integers, matching Rust's `/`. Python's `//`
+        # would instead lower to floor division, which is a different primitive.
+        jax.lax.div,
+        jnp.maximum,
+        jnp.less,
+        jnp.equal,
+    ],
+)
+def test_binary_int(f):
+    assert_matches_jax(f, INT_LHS, INT_RHS)
+
+
+def test_max_propagates_nan():
+    lhs = np.array([1.0, np.nan, 3.0], dtype=np.float32)
+    rhs = np.array([2.0, 2.0, np.nan], dtype=np.float32)
+    assert_matches_jax(jnp.maximum, lhs, rhs)
+
+
+def test_scalar_broadcast_in_comparison():
+    # Comparisons against a scalar literal exercise the broadcasting path.
+    assert_matches_jax(lambda x: x < 0.0, FLOAT_LHS)
+
+
+@pytest.mark.parametrize("f", [jnp.logical_and, jnp.logical_or])
+def test_binary_bool(f):
+    lhs = np.array([True, True, False, False])
+    rhs = np.array([True, False, True, False])
+    assert_matches_jax(f, lhs, rhs)
+
+
+@pytest.mark.parametrize("f", [jnp.bitwise_and, jnp.bitwise_or])
+def test_binary_int_bitwise(f):
+    assert_matches_jax(f, INT_LHS, INT_RHS)
