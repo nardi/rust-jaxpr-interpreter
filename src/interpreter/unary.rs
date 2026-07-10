@@ -17,11 +17,12 @@ pub trait EvalUnaryJaxprPrimitive {
     fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>>;
 }
 
-impl<'py> EvalJaxprEqn<'py> for UnaryJaxprEqn {
+impl<'py> EvalJaxprEqn<'py> for UnaryJaxprEqn<'py> {
     fn eval_eqn(&'py self, interpreter: &mut Interpreter<'py>) -> Result<(), PyErr> {
-        let output_value = self
-            .primitive
-            .eval_primitive(interpreter.read_one(&self.invars[0])?)?;
+        let output_value = {
+            let input_value = interpreter.read_or_resolve_one(&self.invars[0])?;
+            self.primitive.eval_primitive(&input_value)?
+        };
         interpreter.write_one(&self.outvars[0], output_value);
         Ok(())
     }

@@ -157,7 +157,7 @@ use unary::UnaryJaxprEqn;
 #[derive(Debug, FromPyObject)]
 #[enum_dispatch]
 pub enum JaxprEqn<'py> {
-    Unary(UnaryJaxprEqn),
+    Unary(UnaryJaxprEqn<'py>),
     Binary(BinaryJaxprEqn<'py>),
     HigherOrder(HigherOrderJaxprEqn<'py>),
     Unknown(UnknownEqn<'py>),

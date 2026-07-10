@@ -1,7 +1,7 @@
 use enum_dispatch::enum_dispatch;
 use pyo3::{exceptions::PyTypeError, prelude::*};
 
-use super::Var;
+use super::{Atom, Var};
 
 // These imports are necessary for enum_dispatch to work. TODO: figure out why, it kind of ruins the
 // separation of the IR and the interpreter.
@@ -32,13 +32,13 @@ pub enum UnaryJaxprPrimitive {
     Sin(SinPrimitive),
 }
 #[derive(Debug)]
-pub struct UnaryJaxprEqn {
-    pub invars: [Var; 1],
+pub struct UnaryJaxprEqn<'py> {
+    pub invars: [Atom<'py>; 1],
     pub outvars: [Var; 1],
     pub primitive: UnaryJaxprPrimitive,
 }
 
-impl<'a, 'py> FromPyObject<'a, 'py> for UnaryJaxprEqn {
+impl<'a, 'py> FromPyObject<'a, 'py> for UnaryJaxprEqn<'py> {
     type Error = PyErr;
 
     fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
