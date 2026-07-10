@@ -18,18 +18,46 @@ impl IntegerPowPrimitive {
     pub const NAME: &'static str = "integer_pow";
 }
 
-#[derive(Debug, Eq, PartialEq)]
-pub struct SinPrimitive;
+/// Define a parameterless (marker) unary primitive struct together with the name of the JAX
+/// primitive it corresponds to.
+macro_rules! marker_primitive {
+    ($struct_name:ident, $primitive_name:literal) => {
+        #[derive(Debug, Eq, PartialEq)]
+        pub struct $struct_name;
 
-impl SinPrimitive {
-    pub const NAME: &'static str = "sin";
+        impl $struct_name {
+            pub const NAME: &'static str = $primitive_name;
+        }
+    };
 }
+
+marker_primitive!(SinPrimitive, "sin");
+marker_primitive!(TanhPrimitive, "tanh");
+marker_primitive!(SinhPrimitive, "sinh");
+marker_primitive!(ExpPrimitive, "exp");
+marker_primitive!(LogPrimitive, "log");
+marker_primitive!(SqrtPrimitive, "sqrt");
+marker_primitive!(AbsPrimitive, "abs");
+marker_primitive!(NegPrimitive, "neg");
+marker_primitive!(CopyPrimitive, "copy");
+marker_primitive!(NotPrimitive, "not");
+marker_primitive!(IsFinitePrimitive, "is_finite");
 
 #[derive(Debug)]
 #[enum_dispatch]
 pub enum UnaryJaxprPrimitive {
     IntegerPow(IntegerPowPrimitive),
     Sin(SinPrimitive),
+    Tanh(TanhPrimitive),
+    Sinh(SinhPrimitive),
+    Exp(ExpPrimitive),
+    Log(LogPrimitive),
+    Sqrt(SqrtPrimitive),
+    Abs(AbsPrimitive),
+    Neg(NegPrimitive),
+    Copy(CopyPrimitive),
+    Not(NotPrimitive),
+    IsFinite(IsFinitePrimitive),
 }
 #[derive(Debug)]
 pub struct UnaryJaxprEqn<'py> {
@@ -48,6 +76,16 @@ impl<'a, 'py> FromPyObject<'a, 'py> for UnaryJaxprEqn<'py> {
         let primitive = match primitive_name.as_str() {
             IntegerPowPrimitive::NAME => UnaryJaxprPrimitive::IntegerPow(params.extract()?),
             SinPrimitive::NAME => UnaryJaxprPrimitive::Sin(SinPrimitive),
+            TanhPrimitive::NAME => UnaryJaxprPrimitive::Tanh(TanhPrimitive),
+            SinhPrimitive::NAME => UnaryJaxprPrimitive::Sinh(SinhPrimitive),
+            ExpPrimitive::NAME => UnaryJaxprPrimitive::Exp(ExpPrimitive),
+            LogPrimitive::NAME => UnaryJaxprPrimitive::Log(LogPrimitive),
+            SqrtPrimitive::NAME => UnaryJaxprPrimitive::Sqrt(SqrtPrimitive),
+            AbsPrimitive::NAME => UnaryJaxprPrimitive::Abs(AbsPrimitive),
+            NegPrimitive::NAME => UnaryJaxprPrimitive::Neg(NegPrimitive),
+            CopyPrimitive::NAME => UnaryJaxprPrimitive::Copy(CopyPrimitive),
+            NotPrimitive::NAME => UnaryJaxprPrimitive::Not(NotPrimitive),
+            IsFinitePrimitive::NAME => UnaryJaxprPrimitive::IsFinite(IsFinitePrimitive),
             _ => Err(PyTypeError::new_err(format!(
                 "Primitive `{primitive_name}` is not a known unary primitive"
             )))?,

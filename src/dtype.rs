@@ -130,6 +130,32 @@ macro_rules! dispatch_unary_float {
     };
 }
 
+/// Evaluate a dtype-generic expression on a numeric value, wrapping the result in the same
+/// variant as the input. A boolean input produces a `TypeError` naming the primitive.
+macro_rules! dispatch_unary_numeric {
+    ($primitive_name:expr, $value:expr, |$array:ident| $body:expr) => {
+        match $value {
+            $crate::dtype::DynValue::I32($array) => {
+                Ok($crate::dtype::DynValue::I32(($body).into()))
+            }
+            $crate::dtype::DynValue::I64($array) => {
+                Ok($crate::dtype::DynValue::I64(($body).into()))
+            }
+            $crate::dtype::DynValue::F32($array) => {
+                Ok($crate::dtype::DynValue::F32(($body).into()))
+            }
+            $crate::dtype::DynValue::F64($array) => {
+                Ok($crate::dtype::DynValue::F64(($body).into()))
+            }
+            other => Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "Primitive `{}` is not supported for dtype `{}`",
+                $primitive_name,
+                other.dtype().name()
+            ))),
+        }
+    };
+}
+
 /// Evaluate a dtype-generic expression on two numeric values of the same dtype, wrapping the
 /// result in that same variant. Mismatched or non-numeric dtypes produce a `TypeError` naming the
 /// primitive. JAX inserts explicit `convert_element_type` operations during tracing, so operands
@@ -161,3 +187,4 @@ macro_rules! dispatch_binary_numeric {
 
 pub(crate) use dispatch_binary_numeric;
 pub(crate) use dispatch_unary_float;
+pub(crate) use dispatch_unary_numeric;

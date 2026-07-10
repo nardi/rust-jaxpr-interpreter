@@ -1,0 +1,69 @@
+"""Tests for individual primitives, comparing the Rust interpreter against `jax.core.eval_jaxpr`."""
+
+import contextlib
+
+import numpy as np
+import jax
+import jax.core
+import jax.numpy as jnp
+import pytest
+
+import rust_jaxpr_interpreter
+
+
+def assert_matches_jax(f, *args, enable_x64: bool = False):
+    """Trace `f` on `args`, evaluate the resulting Jaxpr with both JAX and the Rust interpreter,
+    and assert that the outputs are equal. When `enable_x64` is set, tracing and the reference
+    evaluation run in 64 bit mode so that 64 bit inputs match the Jaxpr type annotations."""
+    context = jax.enable_x64() if enable_x64 else contextlib.nullcontext()
+    with context:
+        closed_jaxpr = jax.make_jaxpr(f)(*args)
+        y_ref = jax.core.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, *args)
+    y = rust_jaxpr_interpreter.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, *args)
+
+    assert len(y) == len(y_ref)
+    for actual, reference in zip(y, y_ref, strict=True):
+        reference = np.asarray(reference)
+        assert actual.dtype == reference.dtype
+        if np.issubdtype(actual.dtype, np.floating):
+            # Transcendental functions may differ by a few ULP between Rust's standard library
+            # and the implementation JAX uses, so we compare floating point outputs up to a
+            # small tolerance rather than exactly.
+            assert np.allclose(actual, reference, equal_nan=True)
+        else:
+            assert np.array_equal(actual, reference)
+
+
+FLOAT_INPUT = np.array([0.5, -1.5, 2.0, 3.0], dtype=np.float32)
+INT_INPUT = np.array([1, -2, 3, -4], dtype=np.int32)
+BOOL_INPUT = np.array([True, False, True, False])
+
+
+@pytest.mark.parametrize(
+    "f",
+    [jnp.sin, jnp.tanh, jnp.sinh, jnp.exp, jnp.log, jnp.sqrt, jnp.abs, jnp.negative],
+)
+def test_unary_float(f):
+    assert_matches_jax(f, np.abs(FLOAT_INPUT) + 0.1)
+
+
+@pytest.mark.parametrize("f", [jnp.abs, jnp.negative])
+def test_unary_int(f):
+    assert_matches_jax(f, INT_INPUT)
+
+
+def test_copy():
+    assert_matches_jax(lambda x: jnp.copy(x), INT_INPUT)
+
+
+def test_not_bool():
+    assert_matches_jax(jnp.logical_not, BOOL_INPUT)
+
+
+def test_not_int():
+    assert_matches_jax(jnp.bitwise_not, INT_INPUT)
+
+
+def test_is_finite():
+    x = np.array([1.0, np.inf, -np.inf, np.nan], dtype=np.float32)
+    assert_matches_jax(jnp.isfinite, x)

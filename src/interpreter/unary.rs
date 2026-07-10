@@ -4,8 +4,12 @@ use pyo3::{
     exceptions::{PyTypeError, PyValueError},
 };
 
-use crate::dtype::{DynValue, dispatch_unary_float};
-use crate::jaxpr::unary::{IntegerPowPrimitive, SinPrimitive, UnaryJaxprEqn};
+use crate::dtype::{DynValue, dispatch_unary_float, dispatch_unary_numeric};
+use crate::jaxpr::unary::{
+    AbsPrimitive, CopyPrimitive, ExpPrimitive, IntegerPowPrimitive, IsFinitePrimitive, LogPrimitive,
+    NegPrimitive, NotPrimitive, SinPrimitive, SinhPrimitive, SqrtPrimitive, TanhPrimitive,
+    UnaryJaxprEqn,
+};
 
 use super::{EvalJaxprEqn, Interpreter};
 
@@ -72,5 +76,93 @@ impl EvalUnaryJaxprPrimitive for IntegerPowPrimitive {
 impl EvalUnaryJaxprPrimitive for SinPrimitive {
     fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
         dispatch_unary_float!(SinPrimitive::NAME, value, |array| array.sin())
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for TanhPrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        dispatch_unary_float!(TanhPrimitive::NAME, value, |array| array.tanh())
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for SinhPrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        dispatch_unary_float!(SinhPrimitive::NAME, value, |array| array.sinh())
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for ExpPrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        dispatch_unary_float!(ExpPrimitive::NAME, value, |array| array.exp())
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for LogPrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        dispatch_unary_float!(LogPrimitive::NAME, value, |array| array.ln())
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for SqrtPrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        dispatch_unary_float!(SqrtPrimitive::NAME, value, |array| array.sqrt())
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for AbsPrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        dispatch_unary_numeric!(AbsPrimitive::NAME, value, |array| array
+            .mapv(|element| element.abs()))
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for NegPrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        dispatch_unary_numeric!(NegPrimitive::NAME, value, |array| array
+            .mapv(|element| -element))
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for CopyPrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        // `copy` preserves the value unchanged for every dtype. We return an owned copy of the
+        // input.
+        Ok(value.view().into_owned())
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for NotPrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        // For booleans this is a logical not, for integers a bitwise not, matching the behaviour
+        // of the JAX `not` primitive. Rust's `!` operator does the right thing for both.
+        match value {
+            DynValue::Bool(array) => Ok(DynValue::Bool(array.mapv(|element| !element).into())),
+            DynValue::I32(array) => Ok(DynValue::I32(array.mapv(|element| !element).into())),
+            DynValue::I64(array) => Ok(DynValue::I64(array.mapv(|element| !element).into())),
+            other => Err(PyTypeError::new_err(format!(
+                "Primitive `{}` is not supported for dtype `{}`",
+                NotPrimitive::NAME,
+                other.dtype().name()
+            ))),
+        }
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for IsFinitePrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        // `is_finite` takes a floating point array and produces a boolean array.
+        match value {
+            DynValue::F32(array) => {
+                Ok(DynValue::Bool(array.mapv(|element| element.is_finite()).into()))
+            }
+            DynValue::F64(array) => {
+                Ok(DynValue::Bool(array.mapv(|element| element.is_finite()).into()))
+            }
+            other => Err(PyTypeError::new_err(format!(
+                "Primitive `{}` is not supported for dtype `{}`",
+                IsFinitePrimitive::NAME,
+                other.dtype().name()
+            ))),
+        }
     }
 }
