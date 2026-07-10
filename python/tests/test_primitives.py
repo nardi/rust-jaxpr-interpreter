@@ -174,3 +174,17 @@ def test_reduce_max_propagates_nan():
 def test_reduce_and(axis):
     mask = np.array([[True, True, False], [True, True, True]])
     assert_matches_jax(lambda x: jnp.all(x, axis=axis), mask)
+
+
+@pytest.mark.parametrize(
+    "f, x",
+    [
+        # Broadcasting a row vector against a column vector forces broadcast_in_dim on both.
+        (lambda a: jnp.broadcast_to(a, (3, 4)), np.arange(4, dtype=np.float32)),
+        (lambda a: jnp.broadcast_to(a, (2, 3)), np.array([5.0], dtype=np.float32)),
+        (lambda a: a[:, None] + a[None, :], np.arange(3, dtype=np.float32)),
+        (lambda a: jnp.broadcast_to(a, (2, 3)), np.array([True, False, True])),
+    ],
+)
+def test_broadcast_in_dim(f, x):
+    assert_matches_jax(f, x)

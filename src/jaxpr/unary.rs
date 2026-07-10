@@ -50,6 +50,19 @@ reduction_primitive!(ReduceSumPrimitive, "reduce_sum");
 reduction_primitive!(ReduceMaxPrimitive, "reduce_max");
 reduction_primitive!(ReduceAndPrimitive, "reduce_and");
 
+/// The `broadcast_in_dim` primitive reshapes and broadcasts an array to a new shape. Each input
+/// axis `i` maps to the output axis named by `broadcast_dimensions[i]`.
+#[derive(Debug, FromPyObject)]
+#[pyo3(from_item_all)]
+pub struct BroadcastInDimPrimitive {
+    pub shape: BoxedSlice<usize>,
+    pub broadcast_dimensions: BoxedSlice<usize>,
+}
+
+impl BroadcastInDimPrimitive {
+    pub const NAME: &'static str = "broadcast_in_dim";
+}
+
 /// Define a parameterless (marker) unary primitive struct together with the name of the JAX
 /// primitive it corresponds to.
 macro_rules! marker_primitive {
@@ -83,6 +96,7 @@ pub enum UnaryJaxprPrimitive {
     ReduceSum(ReduceSumPrimitive),
     ReduceMax(ReduceMaxPrimitive),
     ReduceAnd(ReduceAndPrimitive),
+    BroadcastInDim(BroadcastInDimPrimitive),
     Sin(SinPrimitive),
     Tanh(TanhPrimitive),
     Sinh(SinhPrimitive),
@@ -118,6 +132,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for UnaryJaxprEqn<'py> {
             ReduceSumPrimitive::NAME => UnaryJaxprPrimitive::ReduceSum(params.extract()?),
             ReduceMaxPrimitive::NAME => UnaryJaxprPrimitive::ReduceMax(params.extract()?),
             ReduceAndPrimitive::NAME => UnaryJaxprPrimitive::ReduceAnd(params.extract()?),
+            BroadcastInDimPrimitive::NAME => {
+                UnaryJaxprPrimitive::BroadcastInDim(params.extract()?)
+            }
             SinPrimitive::NAME => UnaryJaxprPrimitive::Sin(SinPrimitive),
             TanhPrimitive::NAME => UnaryJaxprPrimitive::Tanh(TanhPrimitive),
             SinhPrimitive::NAME => UnaryJaxprPrimitive::Sinh(SinhPrimitive),

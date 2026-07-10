@@ -4,12 +4,15 @@ use pyo3::{
     exceptions::{PyTypeError, PyValueError},
 };
 
-use crate::dtype::{DType, DynValue, dispatch_unary_float, dispatch_unary_numeric, reduce_axes};
+use crate::dtype::{
+    DType, DynValue, broadcast_in_dim, dispatch_all, dispatch_unary_float, dispatch_unary_numeric,
+    reduce_axes,
+};
 use crate::jaxpr::unary::{
-    AbsPrimitive, ConvertElementTypePrimitive, CopyPrimitive, ExpPrimitive, IntegerPowPrimitive,
-    IsFinitePrimitive, LogPrimitive, NegPrimitive, NotPrimitive, ReduceAndPrimitive,
-    ReduceMaxPrimitive, ReduceSumPrimitive, SinPrimitive, SinhPrimitive, SqrtPrimitive,
-    TanhPrimitive, UnaryJaxprEqn,
+    AbsPrimitive, BroadcastInDimPrimitive, ConvertElementTypePrimitive, CopyPrimitive, ExpPrimitive,
+    IntegerPowPrimitive, IsFinitePrimitive, LogPrimitive, NegPrimitive, NotPrimitive,
+    ReduceAndPrimitive, ReduceMaxPrimitive, ReduceSumPrimitive, SinPrimitive, SinhPrimitive,
+    SqrtPrimitive, TanhPrimitive, UnaryJaxprEqn,
 };
 
 use super::{EvalJaxprEqn, Interpreter};
@@ -190,6 +193,16 @@ impl EvalUnaryJaxprPrimitive for ReduceAndPrimitive {
                 other.dtype().name()
             ))),
         }
+    }
+}
+
+impl EvalUnaryJaxprPrimitive for BroadcastInDimPrimitive {
+    fn eval_primitive<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
+        dispatch_all!(value, |array| broadcast_in_dim(
+            array,
+            &self.shape,
+            &self.broadcast_dimensions
+        ))
     }
 }
 

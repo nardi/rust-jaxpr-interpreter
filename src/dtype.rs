@@ -1,6 +1,9 @@
 use ndarray::{ArrayD, Axis, CowArray, IxDyn, Zip};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyArrayDyn};
-use pyo3::{exceptions::PyTypeError, prelude::*};
+use pyo3::{
+    exceptions::{PyTypeError, PyValueError},
+    prelude::*,
+};
 
 /// The element types (dtypes) supported by the interpreter.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
@@ -202,6 +205,43 @@ where
         .map_collect(|&lhs_element, &rhs_element| combine(lhs_element, rhs_element)))
 }
 
+/// Broadcast an array to a new shape following the `broadcast_in_dim` primitive. Each axis `i` of
+/// the input is placed at output axis `broadcast_dimensions[i]`, with size-1 axes inserted
+/// everywhere else, after which the result is broadcast to `shape`.
+pub fn broadcast_in_dim<T>(
+    array: &CowArray<T, IxDyn>,
+    shape: &[usize],
+    broadcast_dimensions: &[usize],
+) -> PyResult<ArrayD<T>>
+where
+    T: Clone,
+{
+    // Build an intermediate shape of the output rank, carrying each input axis size at its target
+    // output position and a size of 1 everywhere else.
+    let mut intermediate_shape = vec![1usize; shape.len()];
+    for (input_axis, &output_axis) in broadcast_dimensions.iter().enumerate() {
+        intermediate_shape[output_axis] = array.shape()[input_axis];
+    }
+
+    // Reshape the input to the intermediate shape (this only inserts size-1 axes, so the number
+    // of elements is unchanged) and then broadcast it to the requested output shape.
+    let reshaped = array.to_shape(IxDyn(&intermediate_shape)).map_err(|error| {
+        PyValueError::new_err(format!(
+            "broadcast_in_dim could not reshape an array of shape {:?} to {:?}: {}",
+            array.shape(),
+            intermediate_shape,
+            error
+        ))
+    })?;
+    let broadcasted = reshaped.broadcast(IxDyn(shape)).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "broadcast_in_dim could not broadcast shape {:?} to {:?}",
+            intermediate_shape, shape
+        ))
+    })?;
+    Ok(broadcasted.to_owned())
+}
+
 /// Reduce an array over the given axes by repeatedly combining elements, starting from an
 /// identity value. The identity is used so that reducing over an empty axis returns it. The
 /// reduced axes are removed from the result, matching the JAX reduction primitives.
@@ -365,6 +405,33 @@ macro_rules! dispatch_binary_bool_int {
     };
 }
 
+/// Apply a fallible, dtype-generic transformation to a value, rewrapping the result in the same
+/// variant. The body receives the inner array of the matched variant and must produce a
+/// `PyResult<ArrayD<_>>` of the same element type. Used for primitives like `broadcast_in_dim`
+/// that reshape or rearrange data without regard to the dtype.
+macro_rules! dispatch_all {
+    ($value:expr, |$array:ident| $body:expr) => {
+        match $value {
+            $crate::dtype::DynValue::Bool($array) => {
+                Ok($crate::dtype::DynValue::Bool(($body)?.into()))
+            }
+            $crate::dtype::DynValue::I32($array) => {
+                Ok($crate::dtype::DynValue::I32(($body)?.into()))
+            }
+            $crate::dtype::DynValue::I64($array) => {
+                Ok($crate::dtype::DynValue::I64(($body)?.into()))
+            }
+            $crate::dtype::DynValue::F32($array) => {
+                Ok($crate::dtype::DynValue::F32(($body)?.into()))
+            }
+            $crate::dtype::DynValue::F64($array) => {
+                Ok($crate::dtype::DynValue::F64(($body)?.into()))
+            }
+        }
+    };
+}
+
+pub(crate) use dispatch_all;
 pub(crate) use dispatch_binary_bool_int;
 pub(crate) use dispatch_binary_compare;
 pub(crate) use dispatch_binary_numeric;
