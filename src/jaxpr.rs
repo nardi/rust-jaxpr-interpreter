@@ -1,192 +1,65 @@
-use enum_dispatch::enum_dispatch;
-use numpy::PyArrayLikeDyn;
-use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
+//! The Rust representation of a Jaxpr, which the interpreter evaluates.
+//!
+//! The types in this module own all their data and contain no references to Python objects. A
+//! parsed Jaxpr can therefore be stored and evaluated many times, also without the GIL. The
+//! conversion from the Python objects is in `parse`, and the evaluation is in `interpreter`.
 
-use crate::boxed_slice::BoxedSlice;
 use crate::dtype::{DType, DynValue};
+use crate::primitives::Primitive;
 
-// These imports are necessary for enum_dispatch to work. TODO: figure out why, it kind of ruins the
-// separation of the IR and the interpreter.
-use crate::interpreter::{EvalJaxprEqn, Interpreter};
+/// The index of a variable in the environment of the interpreter.
+///
+/// Each Jaxpr numbers its variables from zero, in the order of their first appearance. A nested
+/// Jaxpr is evaluated with its own environment, so it has its own numbering.
+pub type VariableIndex = usize;
 
-#[derive(Debug, FromPyObject)]
-pub struct ShapedArray {
-    // The shape is currently only used for debug output, but it will be needed once the
-    // interpreter checks shapes or implements shape-manipulating primitives.
-    #[allow(dead_code)]
-    pub shape: BoxedSlice<usize>,
+/// The shape and dtype that a Jaxpr declares for a variable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbstractValue {
+    /// The size of each axis.
+    pub shape: Box<[usize]>,
+    /// The element type.
     pub dtype: DType,
 }
 
-#[derive(Debug, FromPyObject)]
-pub enum AbstractValue {
-    ShapedArray(ShapedArray),
-}
-
-impl AbstractValue {
-    /// The dtype of the abstract value.
-    pub fn dtype(&self) -> DType {
-        match self {
-            AbstractValue::ShapedArray(shaped_array) => shaped_array.dtype,
-        }
-    }
-}
-
-#[derive(Debug, FromPyObject)]
-pub struct Var {
-    pub count: isize,
-    pub aval: AbstractValue,
-}
-
-/// A dtype-generic array living in the Python interpreter. Each variant wraps a `PyArrayLikeDyn`
-/// whose element type must match the actual dtype of the Numpy array, so no conversion or copy
-/// takes place during extraction. The variant is chosen based on the dtype of the array.
+/// A variable that receives a value from outside the Jaxpr: a constant or an argument.
 #[derive(Debug)]
-pub enum PyDynArray<'py> {
-    Bool(PyArrayLikeDyn<'py, bool>),
-    I32(PyArrayLikeDyn<'py, i32>),
-    I64(PyArrayLikeDyn<'py, i64>),
-    F32(PyArrayLikeDyn<'py, f32>),
-    F64(PyArrayLikeDyn<'py, f64>),
+pub struct InputVariable {
+    /// The slot that contains the value.
+    pub index: VariableIndex,
+    /// The declared shape and dtype, which the interpreter checks against the value.
+    pub abstract_value: AbstractValue,
 }
 
-impl<'py> PyDynArray<'py> {
-    /// The dtype of the array.
-    pub fn dtype(&self) -> DType {
-        match self {
-            PyDynArray::Bool(_) => DType::Bool,
-            PyDynArray::I32(_) => DType::I32,
-            PyDynArray::I64(_) => DType::I64,
-            PyDynArray::F32(_) => DType::F32,
-            PyDynArray::F64(_) => DType::F64,
-        }
-    }
-
-    /// Create a dtype-generic view of the underlying Numpy array, without copying.
-    pub fn as_view(&self) -> DynValue<'_> {
-        match self {
-            PyDynArray::Bool(array) => DynValue::Bool(array.as_array().into()),
-            PyDynArray::I32(array) => DynValue::I32(array.as_array().into()),
-            PyDynArray::I64(array) => DynValue::I64(array.as_array().into()),
-            PyDynArray::F32(array) => DynValue::F32(array.as_array().into()),
-            PyDynArray::F64(array) => DynValue::F64(array.as_array().into()),
-        }
-    }
-}
-
-impl<'a, 'py> FromPyObject<'a, 'py> for PyDynArray<'py> {
-    type Error = PyErr;
-
-    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
-        // JAX represents literals with a few custom scalar and array types. Some (like
-        // TypedNdArray) act as empty iterators and must be converted with their __array__ method,
-        // while others (like TypedInt) have no __array__ method at all. We normalise both cases to
-        // a proper Numpy array, preserving the object's own dtype so that weakly typed literals do
-        // not get promoted to the platform default dtype.
-        let array_obj = match obj.getattr("__array__") {
-            Ok(array_method) => array_method.call0()?,
-            Err(_) => {
-                let numpy = obj.py().import("numpy")?;
-                let dtype = obj.getattr("dtype")?;
-                numpy.getattr("asarray")?.call1((obj, dtype))?
-            }
-        };
-
-        // Choose the variant to extract based on the actual dtype of the array.
-        let dtype: DType = array_obj.getattr("dtype")?.extract()?;
-        match dtype {
-            DType::Bool => Ok(PyDynArray::Bool(array_obj.extract()?)),
-            DType::I32 => Ok(PyDynArray::I32(array_obj.extract()?)),
-            DType::I64 => Ok(PyDynArray::I64(array_obj.extract()?)),
-            DType::F32 => Ok(PyDynArray::F32(array_obj.extract()?)),
-            DType::F64 => Ok(PyDynArray::F64(array_obj.extract()?)),
-        }
-    }
-}
-
+/// An input or output of an equation: a variable or a literal value.
 #[derive(Debug)]
-pub struct Literal<'py> {
-    pub val: PyDynArray<'py>,
-    // The abstract value is checked against the value during extraction, and is otherwise only
-    // used for debug output right now.
-    #[allow(dead_code)]
-    pub aval: AbstractValue,
+pub enum Atom {
+    Variable(VariableIndex),
+    Literal(DynValue<'static>),
 }
 
-impl<'a, 'py> FromPyObject<'a, 'py> for Literal<'py> {
-    type Error = PyErr;
-
-    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
-        let val: PyDynArray = obj.getattr("val")?.extract()?;
-        let aval: AbstractValue = obj.getattr("aval")?.extract()?;
-
-        // Defensive check: in a valid Jaxpr the literal value always matches its abstract value.
-        if val.dtype() != aval.dtype() {
-            return Err(PyTypeError::new_err(format!(
-                "Literal has dtype `{}` but its abstract value specifies dtype `{}`",
-                val.dtype().name(),
-                aval.dtype().name()
-            )));
-        }
-
-        Ok(Literal { val, aval })
-    }
+/// One equation in a Jaxpr: a primitive applied to inputs, which writes its outputs to variables.
+#[derive(Debug)]
+pub struct Equation {
+    pub inputs: Box<[Atom]>,
+    pub outputs: Box<[VariableIndex]>,
+    pub primitive: Primitive,
 }
 
-#[derive(Debug, FromPyObject)]
-pub enum Atom<'py> {
-    Var(Var),
-    Literal(Literal<'py>),
+/// A Jaxpr without its constant values.
+#[derive(Debug)]
+pub struct Jaxpr {
+    pub constant_variables: Box<[InputVariable]>,
+    pub argument_variables: Box<[InputVariable]>,
+    pub outputs: Box<[Atom]>,
+    pub equations: Box<[Equation]>,
+    /// The number of variable slots that the environment needs.
+    pub variable_count: usize,
 }
 
-#[derive(Debug, FromPyObject)]
-pub struct UnknownPrimitive {
-    pub name: String,
-}
-#[allow(dead_code)]
-#[derive(Debug, FromPyObject)]
-pub struct UnknownEqn<'py> {
-    pub invars: BoxedSlice<Atom<'py>>,
-    pub outvars: BoxedSlice<Var>,
-    pub primitive: UnknownPrimitive,
-    pub params: Bound<'py, PyDict>,
-}
-
-pub mod binary;
-pub mod control_flow;
-pub mod higher_order;
-pub mod select_n;
-pub mod unary;
-
-use binary::BinaryJaxprEqn;
-use control_flow::{CondJaxprEqn, WhileJaxprEqn};
-use higher_order::HigherOrderJaxprEqn;
-use select_n::SelectNJaxprEqn;
-use unary::UnaryJaxprEqn;
-
-#[derive(Debug, FromPyObject)]
-#[enum_dispatch]
-pub enum JaxprEqn<'py> {
-    Unary(UnaryJaxprEqn<'py>),
-    Binary(BinaryJaxprEqn<'py>),
-    SelectN(SelectNJaxprEqn<'py>),
-    While(WhileJaxprEqn<'py>),
-    Cond(CondJaxprEqn<'py>),
-    HigherOrder(HigherOrderJaxprEqn<'py>),
-    Unknown(UnknownEqn<'py>),
-}
-
-#[allow(dead_code)]
-#[derive(Debug, FromPyObject)]
-pub struct Jaxpr<'py> {
-    pub constvars: BoxedSlice<Var>,
-    pub invars: BoxedSlice<Var>,
-    pub outvars: BoxedSlice<Atom<'py>>,
-    pub eqns: BoxedSlice<JaxprEqn<'py>>,
-}
-
-#[derive(Debug, FromPyObject)]
-pub struct ClosedJaxpr<'py> {
-    pub jaxpr: Jaxpr<'py>,
-    pub consts: BoxedSlice<PyDynArray<'py>>,
+/// A Jaxpr together with the values for its constant variables.
+#[derive(Debug)]
+pub struct ClosedJaxpr {
+    pub jaxpr: Jaxpr,
+    pub constants: Box<[DynValue<'static>]>,
 }

@@ -1,0 +1,144 @@
+//! The elementwise primitives with two operands, such as `add` and `lt`.
+//!
+//! The operands are broadcast like NumPy arrays. Both operands always have the same dtype,
+//! because JAX inserts `convert_element_type` equations during tracing.
+
+use pyo3::{PyResult, exceptions::PyTypeError};
+
+use crate::dtype::{
+    DynValue, broadcast_zip, dispatch_binary_bool_int, dispatch_binary_compare,
+    dispatch_binary_numeric,
+};
+
+/// An elementwise primitive with two operands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOperation {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Max,
+    Lt,
+    Eq,
+    And,
+    Or,
+}
+
+impl BinaryOperation {
+    /// Map a primitive name to an operation, or return `None` for a name of another family.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "add" => Some(BinaryOperation::Add),
+            "sub" => Some(BinaryOperation::Sub),
+            "mul" => Some(BinaryOperation::Mul),
+            "div" => Some(BinaryOperation::Div),
+            "max" => Some(BinaryOperation::Max),
+            "lt" => Some(BinaryOperation::Lt),
+            "eq" => Some(BinaryOperation::Eq),
+            "and" => Some(BinaryOperation::And),
+            "or" => Some(BinaryOperation::Or),
+            _ => None,
+        }
+    }
+
+    /// Return the JAX name of the primitive, for error messages.
+    pub fn name(self) -> &'static str {
+        match self {
+            BinaryOperation::Add => "add",
+            BinaryOperation::Sub => "sub",
+            BinaryOperation::Mul => "mul",
+            BinaryOperation::Div => "div",
+            BinaryOperation::Max => "max",
+            BinaryOperation::Lt => "lt",
+            BinaryOperation::Eq => "eq",
+            BinaryOperation::And => "and",
+            BinaryOperation::Or => "or",
+        }
+    }
+
+    /// Apply the operation to each pair of broadcast elements and return the owned result.
+    // The comparison macros also create the boolean case, where `a < b` is the intended order
+    // `false < true`.
+    #[allow(clippy::bool_comparison)]
+    pub fn evaluate<'r>(self, left: &DynValue, right: &DynValue) -> PyResult<DynValue<'r>> {
+        let name = self.name();
+        match self {
+            BinaryOperation::Add => {
+                dispatch_binary_numeric!(name, left, right, |left_array, right_array| left_array
+                    + right_array)
+            }
+            BinaryOperation::Sub => {
+                dispatch_binary_numeric!(name, left, right, |left_array, right_array| left_array
+                    - right_array)
+            }
+            BinaryOperation::Mul => {
+                dispatch_binary_numeric!(name, left, right, |left_array, right_array| left_array
+                    * right_array)
+            }
+            // For integer dtypes this rounds toward zero, as XLA integer division does.
+            BinaryOperation::Div => {
+                dispatch_binary_numeric!(name, left, right, |left_array, right_array| left_array
+                    / right_array)
+            }
+            BinaryOperation::Max => evaluate_max(left, right),
+            BinaryOperation::Lt => {
+                dispatch_binary_compare!(name, left, right, |left_element, right_element| {
+                    left_element < right_element
+                })
+            }
+            BinaryOperation::Eq => {
+                dispatch_binary_compare!(name, left, right, |left_element, right_element| {
+                    left_element == right_element
+                })
+            }
+            BinaryOperation::And => {
+                dispatch_binary_bool_int!(name, left, right, |left_element, right_element| {
+                    left_element & right_element
+                })
+            }
+            BinaryOperation::Or => {
+                dispatch_binary_bool_int!(name, left, right, |left_element, right_element| {
+                    left_element | right_element
+                })
+            }
+        }
+    }
+}
+
+/// Return the larger value of two floating point numbers, or NaN when either is NaN, as the JAX
+/// `max` primitive does. Both `a >= b` and `a < b` are false when an operand is NaN.
+pub(super) fn maximum_with_nan<T: num_traits::Float>(left: T, right: T) -> T {
+    if left >= right {
+        left
+    } else if left < right {
+        right
+    } else {
+        T::nan()
+    }
+}
+
+/// Compute the elementwise maximum. Integers use the usual order, and floating point maxima
+/// propagate NaN.
+fn evaluate_max<'r>(left: &DynValue, right: &DynValue) -> PyResult<DynValue<'r>> {
+    let name = "max";
+    match (left, right) {
+        (DynValue::I32(left), DynValue::I32(right)) => Ok(DynValue::I32(
+            broadcast_zip(name, left, right, |a, b| a.max(b))?.into(),
+        )),
+        (DynValue::I64(left), DynValue::I64(right)) => Ok(DynValue::I64(
+            broadcast_zip(name, left, right, |a, b| a.max(b))?.into(),
+        )),
+        (DynValue::F32(left), DynValue::F32(right)) => Ok(DynValue::F32(
+            broadcast_zip(name, left, right, maximum_with_nan)?.into(),
+        )),
+        (DynValue::F64(left), DynValue::F64(right)) => Ok(DynValue::F64(
+            broadcast_zip(name, left, right, maximum_with_nan)?.into(),
+        )),
+        (left_other, right_other) => Err(PyTypeError::new_err(format!(
+            "The primitive `{}` is not supported for dtypes `{}` and `{}`.",
+            name,
+            left_other.dtype().name(),
+            right_other.dtype().name()
+        ))),
+    }
+}

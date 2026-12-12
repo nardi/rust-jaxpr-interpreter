@@ -1,199 +1,149 @@
-use std::{collections::HashMap, iter::zip};
+//! The interpreter, which evaluates a `ClosedJaxpr` equation by equation.
+//!
+//! The environment contains one slot for each variable of the Jaxpr. An argument is stored as a
+//! view, so the interpreter does not copy the arguments. Each primitive returns owned values,
+//! which are moved into their slots.
 
-use enum_dispatch::enum_dispatch;
 use pyo3::{
-    PyErr,
-    exceptions::{PyKeyError, PyTypeError},
+    PyResult,
+    exceptions::{PyKeyError, PyTypeError, PyValueError},
 };
 
 use crate::dtype::DynValue;
-use crate::jaxpr::{Atom, Jaxpr, UnknownEqn, Var};
+use crate::jaxpr::{Atom, ClosedJaxpr, InputVariable, VariableIndex};
 
-#[enum_dispatch(JaxprEqn)]
-pub trait EvalJaxprEqn<'py> {
-    /// Evaluate a JaxprEqn, taking and storing values using the interpreter.
-    fn eval_eqn(&'py self, interpreter: &mut Interpreter<'py>) -> Result<(), PyErr>;
-}
-
-/// A simple Jaxpr interpreter. Stores in- and output values in a HashMap.
-///
-/// The environment is keyed by the variable count rather than the full `Var`. Variable counts are
-/// unique within a single Jaxpr, and every (nested) Jaxpr is evaluated with a fresh interpreter,
-/// so the count alone identifies a variable. This avoids cloning the `Var` (including the heap
-/// allocated shape inside its abstract value) on every write.
+/// The values of the variables in one Jaxpr while it is evaluated.
 #[derive(Debug)]
-pub struct Interpreter<'py> {
-    env: HashMap<isize, DynValue<'py>>,
+struct Environment<'a> {
+    /// The value of each variable, or `None` before the variable is written.
+    slots: Vec<Option<DynValue<'a>>>,
 }
 
-impl<'py> Interpreter<'py> {
-    /// Create a new interpreter with empty environment.
-    pub fn new() -> Interpreter<'py> {
-        Interpreter {
-            env: HashMap::new(),
+impl<'a> Environment<'a> {
+    /// Create an environment with `variable_count` empty slots.
+    fn new(variable_count: usize) -> Self {
+        Environment {
+            slots: (0..variable_count).map(|_| None).collect(),
         }
     }
 
-    /// Read a single value from the interpreter environment and return a read-only reference.
-    fn read_one(&self, var: &Var) -> Result<&DynValue<'py>, PyErr> {
-        self.env
-            .get(&var.count)
-            .ok_or(PyKeyError::new_err("Tried to read unknown variable"))
-    }
-
-    /// Read multiple values from the interpreter environment, returning an iterator of read-only
-    /// references. The iterator is lazy, so no intermediate collection is allocated.
-    fn read<'s>(
-        &'s self,
-        vars: &'s [Var],
-    ) -> impl Iterator<Item = Result<&'s DynValue<'py>, PyErr>> {
-        vars.iter().map(|var| self.read_one(var))
-    }
-
-    /// Depending on the value of `atom`, either read the associated value from the interpreter
-    /// environment or return a view on the literal value stored within.
-    fn read_or_resolve_one(&self, atom: &'py Atom<'py>) -> Result<DynValue<'_>, PyErr> {
+    /// Return a view of the value of an atom: the value of a variable, or a literal value.
+    fn read<'s>(&'s self, atom: &'s Atom) -> PyResult<DynValue<'s>> {
         match atom {
-            Atom::Var(var) => Ok(self.read_one(var)?.view()),
-            Atom::Literal(literal) => Ok(literal.val.as_view()),
+            Atom::Variable(index) => {
+                self.slots[*index]
+                    .as_ref()
+                    .map(DynValue::view)
+                    .ok_or_else(|| {
+                        PyKeyError::new_err("The Jaxpr reads a variable before it is written.")
+                    })
+            }
+            Atom::Literal(value) => Ok(value.view()),
         }
     }
 
-    /// Read/resolve multiple atoms (see `read_or_resolve_one` for details).
-    fn read_or_resolve(&self, atoms: &'py [Atom<'py>]) -> Result<Box<[DynValue<'_>]>, PyErr> {
-        Ok(atoms
-            .iter()
-            .map(|atom| self.read_or_resolve_one(atom))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_boxed_slice())
+    /// Store a value in the slot of a variable.
+    fn write(&mut self, index: VariableIndex, value: DynValue<'a>) {
+        self.slots[index] = Some(value);
     }
 
-    /// Read/resolve multiple atoms and return owned copies of their values, without removing
-    /// anything from the environment. The output lifetime is generic because the copies own their
-    /// data. This is used by control-flow primitives that need to keep the values across nested
-    /// Jaxpr evaluations while still writing back into the environment afterwards.
-    fn read_or_resolve_owned<'out>(
-        &self,
-        atoms: &'py [Atom<'py>],
-    ) -> Result<Box<[DynValue<'out>]>, PyErr> {
-        Ok(self
-            .read_or_resolve(atoms)?
-            .into_vec()
-            .into_iter()
-            .map(|value| value.into_owned())
-            .collect())
-    }
-
-    /// Take a single value from the interpreter environment (with ownership).
-    fn take_one(&mut self, var: &Var) -> Result<DynValue<'py>, PyErr> {
-        self.env
-            .remove(&var.count)
-            .ok_or(PyKeyError::new_err("Tried to take unknown variable"))
-    }
-
-    /// Depending on the value of `atom`, either take the associated value from the interpreter
-    /// environment or return an owned copy of the literal value stored within. The output
-    /// lifetime is generic because the output owns its data and `DynValue` is invariant over its
-    /// lifetime parameter.
-    fn take_or_resolve_one<'out>(&mut self, atom: &'py Atom<'py>) -> Result<DynValue<'out>, PyErr> {
-        match atom {
-            Atom::Var(var) => Ok(self.take_one(var)?.into_owned()),
-            Atom::Literal(literal) => Ok(literal.val.as_view().into_owned()),
-        }
-    }
-
-    /// Take/resolve multiple atoms (see `take_or_resolve_one` for details).
-    fn take_or_resolve<'out>(
-        &mut self,
-        atoms: &'py [Atom<'py>],
-    ) -> Result<Box<[DynValue<'out>]>, PyErr> {
-        Ok(atoms
-            .iter()
-            .map(|atom| self.take_or_resolve_one(atom))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_boxed_slice())
-    }
-
-    /// Write a single value into the interpreter environment, giving up ownership.
-    fn write_one(&mut self, var: &Var, val: DynValue<'py>) {
-        self.env.insert(var.count, val);
-    }
-
-    /// Write multiple values into the interpreter environment, giving up ownership. The values
-    /// are allowed to be fallible so that lazy iterators of read results can be passed in
-    /// directly, and the first error encountered is returned.
-    fn write(
-        &mut self,
-        vars: &[Var],
-        vals: impl Iterator<Item = Result<DynValue<'py>, PyErr>>,
-    ) -> Result<(), PyErr> {
-        for (var, val) in zip(vars, vals) {
-            self.write_one(var, val?);
-        }
-        Ok(())
-    }
-
-    /// Write multiple values into the interpreter environment like `write`, but also check that
-    /// the dtype of each value matches the dtype expected by the corresponding variable. This is
-    /// used for values entering a Jaxpr from outside, which are not produced by our own
-    /// primitives and therefore cannot be trusted to match the type annotations of the Jaxpr.
+    /// Store values that enter the Jaxpr from outside, and check that each value has the declared
+    /// shape and dtype. `description` names the kind of value in the error message.
     fn write_checked(
         &mut self,
-        vars: &[Var],
-        vals: impl Iterator<Item = Result<DynValue<'py>, PyErr>>,
-        value_description: &str,
-    ) -> Result<(), PyErr> {
-        for (index, (var, val)) in zip(vars, vals).enumerate() {
-            let val = val?;
-            if val.dtype() != var.aval.dtype() {
+        variables: &[InputVariable],
+        values: impl Iterator<Item = PyResult<DynValue<'a>>>,
+        description: &str,
+    ) -> PyResult<()> {
+        let mut value_count = 0;
+        for value in values {
+            let value = value?;
+            let Some(variable) = variables.get(value_count) else {
+                return Err(PyValueError::new_err(format!(
+                    "The Jaxpr expects {} {description} values, but received more.",
+                    variables.len()
+                )));
+            };
+            let expected = &variable.abstract_value;
+            if value.dtype() != expected.dtype {
                 return Err(PyTypeError::new_err(format!(
-                    "{} {} has dtype `{}`, but the Jaxpr expects dtype `{}`",
-                    value_description,
-                    index,
-                    val.dtype().name(),
-                    var.aval.dtype().name()
+                    "{description} {value_count} has dtype `{}`, but the Jaxpr expects dtype `{}`.",
+                    value.dtype().name(),
+                    expected.dtype.name()
                 )));
             }
-            self.write_one(var, val);
+            if value.shape() != &*expected.shape {
+                return Err(PyValueError::new_err(format!(
+                    "{description} {value_count} has shape {:?}, but the Jaxpr expects shape {:?}.",
+                    value.shape(),
+                    expected.shape
+                )));
+            }
+            self.write(variable.index, value);
+            value_count += 1;
+        }
+        if value_count != variables.len() {
+            return Err(PyValueError::new_err(format!(
+                "The Jaxpr expects {} {description} values, but received {value_count}.",
+                variables.len()
+            )));
         }
         Ok(())
     }
 
-    /// Evaluate a Jaxpr using a new interpreter, and return the output values. This creates its
-    /// own fresh interpreter and does not touch `self`, so the input lifetime `'input` is
-    /// independent of any outer interpreter. The outputs own their data, so their lifetime `'out`
-    /// is independent of the inputs as well.
-    pub fn eval_jaxpr<'input, 'out>(
-        jaxpr: &'input Jaxpr<'input>,
-        consts: impl Iterator<Item = Result<DynValue<'input>, PyErr>>,
-        args: impl Iterator<Item = Result<DynValue<'input>, PyErr>>,
-    ) -> Result<Box<[DynValue<'out>]>, PyErr> {
-        let mut interpreter: Interpreter<'input> = Interpreter::new();
-
-        // Write args and consts into the env, checking that their dtypes match the type
-        // annotations of the Jaxpr.
-        interpreter.write_checked(&jaxpr.constvars, consts, "Constant")?;
-        interpreter.write_checked(&jaxpr.invars, args, "Argument")?;
-
-        // Loop over equations, executing each one.
-        for eqn in jaxpr.eqns.iter() {
-            eqn.eval_eqn(&mut interpreter)?;
+    /// Return owned copies of the output values. A value in a slot is moved out when no later
+    /// output reads the same variable, and copied otherwise.
+    fn take_outputs<'out>(mut self, outputs: &[Atom]) -> PyResult<Vec<DynValue<'out>>> {
+        let mut values = Vec::with_capacity(outputs.len());
+        for (position, atom) in outputs.iter().enumerate() {
+            let read_again = matches!(atom, Atom::Variable(index)
+                if outputs[position + 1..].iter().any(|later| matches!(later, Atom::Variable(later_index) if later_index == index)));
+            let value = match atom {
+                Atom::Variable(index) if !read_again => self.slots[*index]
+                    .take()
+                    .ok_or_else(|| {
+                        PyKeyError::new_err("The Jaxpr returns a variable that is never written.")
+                    })?
+                    .into_owned(),
+                _ => self.read(atom)?.into_owned(),
+            };
+            values.push(value);
         }
-
-        // Take out the outputs (with ownership).
-        interpreter.take_or_resolve(&jaxpr.outvars)
+        Ok(values)
     }
 }
 
-impl<'py> EvalJaxprEqn<'py> for UnknownEqn<'py> {
-    fn eval_eqn(&'py self, interpreter: &mut Interpreter<'py>) -> Result<(), PyErr> {
-        let _ = interpreter;
-        todo!("Primitive {} not yet implemented.", self.primitive.name)
-    }
-}
+/// Evaluate a `ClosedJaxpr` on the arguments and return the owned output values.
+///
+/// Each call creates its own environment, so the lifetime `'a` of the arguments is independent of
+/// any outer evaluation. The outputs own their data, so their lifetime `'out` is independent of
+/// the arguments as well.
+pub fn evaluate_jaxpr<'a, 'out>(
+    closed_jaxpr: &'a ClosedJaxpr,
+    arguments: impl Iterator<Item = PyResult<DynValue<'a>>>,
+) -> PyResult<Vec<DynValue<'out>>> {
+    let jaxpr = &closed_jaxpr.jaxpr;
+    let mut environment = Environment::new(jaxpr.variable_count);
+    environment.write_checked(
+        &jaxpr.constant_variables,
+        closed_jaxpr.constants.iter().map(|value| Ok(value.view())),
+        "Constant",
+    )?;
+    environment.write_checked(&jaxpr.argument_variables, arguments, "Argument")?;
 
-pub mod binary;
-pub mod control_flow;
-pub mod higher_order;
-pub mod select_n;
-pub mod unary;
+    for equation in jaxpr.equations.iter() {
+        let outputs = {
+            let inputs = equation
+                .inputs
+                .iter()
+                .map(|atom| environment.read(atom))
+                .collect::<PyResult<Vec<_>>>()?;
+            equation.primitive.evaluate(&inputs)?
+        };
+        for (&index, value) in equation.outputs.iter().zip(outputs) {
+            environment.write(index, value);
+        }
+    }
+
+    environment.take_outputs(&jaxpr.outputs)
+}
