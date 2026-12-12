@@ -117,6 +117,12 @@ class TestTransformations:
         gradient = jax.grad(total_sine)(jnp.arange(3.0))
         np.testing.assert_allclose(gradient, np.cos(np.arange(3.0)), rtol=1e-6)
 
+    def test_grad_with_static_argument(self) -> None:
+        """`jax.grad` also works for a function with a static argument."""
+        total_power = jit(lambda x, n: (x**n).sum(), static_argnums=1)
+        gradient = jax.grad(total_power)(jnp.arange(3.0), 2)
+        np.testing.assert_allclose(gradient, [0.0, 2.0, 4.0])
+
     def test_stages(self) -> None:
         """`trace`, `lower` and `eval_shape` return the same results as for `jax.jit`."""
         double = jit(lambda x: x * 2)
