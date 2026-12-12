@@ -1,4 +1,10 @@
-use ndarray::{ArrayD, Axis, CowArray, IxDyn, Zip};
+//! The dtypes that the interpreter supports, and `DynValue`, an array of one of these dtypes.
+//!
+//! This module also contains the dispatch macros, which apply a dtype-generic expression to the
+//! array inside a `DynValue`. The primitive modules use them, so that each primitive states its
+//! supported dtypes in one place.
+
+use ndarray::{ArrayD, CowArray, IxDyn, Zip};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyArrayDyn};
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
@@ -82,6 +88,17 @@ impl<'a> DynValue<'a> {
             DynValue::I64(_) => DType::I64,
             DynValue::F32(_) => DType::F32,
             DynValue::F64(_) => DType::F64,
+        }
+    }
+
+    /// Return the size of each axis.
+    pub fn shape(&self) -> &[usize] {
+        match self {
+            DynValue::Bool(array) => array.shape(),
+            DynValue::I32(array) => array.shape(),
+            DynValue::I64(array) => array.shape(),
+            DynValue::F32(array) => array.shape(),
+            DynValue::F64(array) => array.shape(),
         }
     }
 
@@ -239,103 +256,13 @@ where
 {
     let shape = broadcast_shapes(primitive_name, lhs.shape(), rhs.shape())?;
     // Both broadcasts succeed because `shape` was computed to be compatible with both operands.
-    let lhs_view = lhs.broadcast(shape.clone()).expect("shape is broadcastable");
+    let lhs_view = lhs
+        .broadcast(shape.clone())
+        .expect("shape is broadcastable");
     let rhs_view = rhs.broadcast(shape).expect("shape is broadcastable");
     Ok(Zip::from(&lhs_view)
         .and(&rhs_view)
         .map_collect(|&lhs_element, &rhs_element| combine(lhs_element, rhs_element)))
-}
-
-/// Broadcast an array to a new shape following the `broadcast_in_dim` primitive. Each axis `i` of
-/// the input is placed at output axis `broadcast_dimensions[i]`, with size-1 axes inserted
-/// everywhere else, after which the result is broadcast to `shape`.
-pub fn broadcast_in_dim<T>(
-    array: &CowArray<T, IxDyn>,
-    shape: &[usize],
-    broadcast_dimensions: &[usize],
-) -> PyResult<ArrayD<T>>
-where
-    T: Clone,
-{
-    // Build an intermediate shape of the output rank, carrying each input axis size at its target
-    // output position and a size of 1 everywhere else.
-    let mut intermediate_shape = vec![1usize; shape.len()];
-    for (input_axis, &output_axis) in broadcast_dimensions.iter().enumerate() {
-        intermediate_shape[output_axis] = array.shape()[input_axis];
-    }
-
-    // Reshape the input to the intermediate shape (this only inserts size-1 axes, so the number
-    // of elements is unchanged) and then broadcast it to the requested output shape.
-    let reshaped = array.to_shape(IxDyn(&intermediate_shape)).map_err(|error| {
-        PyValueError::new_err(format!(
-            "broadcast_in_dim could not reshape an array of shape {:?} to {:?}: {}",
-            array.shape(),
-            intermediate_shape,
-            error
-        ))
-    })?;
-    let broadcasted = reshaped.broadcast(IxDyn(shape)).ok_or_else(|| {
-        PyValueError::new_err(format!(
-            "broadcast_in_dim could not broadcast shape {:?} to {:?}",
-            intermediate_shape, shape
-        ))
-    })?;
-    Ok(broadcasted.to_owned())
-}
-
-/// Select elementwise between two arrays according to a boolean predicate array, taking the value
-/// from `case_true` where the predicate is true and from `case_false` where it is false. All three
-/// arrays must have the same shape, which the `select_n` primitive guarantees.
-pub fn select_elementwise<T>(
-    predicate: &CowArray<bool, IxDyn>,
-    case_false: &CowArray<T, IxDyn>,
-    case_true: &CowArray<T, IxDyn>,
-) -> PyResult<ArrayD<T>>
-where
-    T: Copy,
-{
-    if predicate.shape() != case_false.shape() || case_false.shape() != case_true.shape() {
-        return Err(PyValueError::new_err(format!(
-            "select_n requires all operands to have the same shape, got {:?}, {:?} and {:?}",
-            predicate.shape(),
-            case_false.shape(),
-            case_true.shape()
-        )));
-    }
-    Ok(Zip::from(predicate)
-        .and(case_false)
-        .and(case_true)
-        .map_collect(|&chosen, &false_value, &true_value| {
-            if chosen { true_value } else { false_value }
-        }))
-}
-
-/// Reduce an array over the given axes by repeatedly combining elements, starting from an
-/// identity value. The identity is used so that reducing over an empty axis returns it. The
-/// reduced axes are removed from the result, matching the JAX reduction primitives.
-pub fn reduce_axes<T>(
-    array: &CowArray<T, IxDyn>,
-    axes: &[usize],
-    identity: T,
-    combine: impl Fn(T, T) -> T,
-) -> ArrayD<T>
-where
-    T: Copy,
-{
-    // Remove axes from highest to lowest, so that removing one does not shift the indices of the
-    // axes still to be removed.
-    let mut sorted_axes = axes.to_vec();
-    sorted_axes.sort_unstable_by(|left, right| right.cmp(left));
-
-    let mut result = array.to_owned();
-    for axis in sorted_axes {
-        result = result.map_axis(Axis(axis), |lane| {
-            lane.iter()
-                .copied()
-                .fold(identity, |accumulator, element| combine(accumulator, element))
-        });
-    }
-    result
 }
 
 /// Evaluate a dtype-generic expression on a numeric value, wrapping the result in the same

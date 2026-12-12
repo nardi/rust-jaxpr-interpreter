@@ -9,10 +9,10 @@ rust-version = "1.97"
 
 [lib]
 name = "oxijax"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-enum_dispatch = "0.3.13"
+num-traits = "0.2"
 ndarray = "0.17.2"
 numpy = "0.28.0"
 pyo3 = "0.28.2"
