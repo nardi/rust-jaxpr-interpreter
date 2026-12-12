@@ -5,6 +5,7 @@ build-backend = "maturin"
 [project]
 name = "rust-jaxpr-interpreter"
 requires-python = ">=3.11"
+license = { file = "LICENSE.md" }
 classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",
