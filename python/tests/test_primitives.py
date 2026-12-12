@@ -8,7 +8,7 @@ import jax.core
 import jax.numpy as jnp
 import pytest
 
-import rust_jaxpr_interpreter
+import oxijax as ojx
 
 
 def assert_matches_jax(f, *args, enable_x64: bool = False):
@@ -19,7 +19,7 @@ def assert_matches_jax(f, *args, enable_x64: bool = False):
     with context:
         closed_jaxpr = jax.make_jaxpr(f)(*args)
         y_ref = jax.core.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, *args)
-    y = rust_jaxpr_interpreter.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, *args)
+    y = ojx.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, *args)
 
     assert len(y) == len(y_ref)
     for actual, reference in zip(y, y_ref, strict=True):

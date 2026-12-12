@@ -5,7 +5,7 @@ import jax.extend.core
 import jax.numpy as jnp
 import pytest
 
-import rust_jaxpr_interpreter
+import oxijax as ojx
 
 JaxprAndArgs = tuple[jax.extend.core.ClosedJaxpr, tuple[np.ndarray, ...]]
 
@@ -30,7 +30,7 @@ def test_eval_jaxpr(closed_jaxpr_and_args: JaxprAndArgs):
 
     with jax.enable_x64():
         y_ref = jax.core.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, *args)
-    y = rust_jaxpr_interpreter.eval_jaxpr(
+    y = ojx.eval_jaxpr(
         closed_jaxpr.jaxpr, closed_jaxpr.consts, *args
     )
 
@@ -44,7 +44,7 @@ def test_execute():
     x = np.array([1.0, 2, 3])
 
     with jax.enable_x64():
-        y = rust_jaxpr_interpreter.execute(f, {"x": x})["y"]
+        y = ojx.execute(f, {"x": x})["y"]
 
     assert np.allclose(y, x**2)
 
@@ -59,7 +59,7 @@ def test_eval_jaxpr_float32():
     closed_jaxpr = jax.make_jaxpr(f)(x)
 
     y_ref = jax.core.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, x)
-    y = rust_jaxpr_interpreter.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, x)
+    y = ojx.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, x)
 
     assert y[0].dtype == np.float32
     assert all(np.allclose(a, b) for a, b in zip(y_ref, y, strict=True))
@@ -74,7 +74,7 @@ def test_eval_jaxpr_int64():
     with jax.enable_x64():
         closed_jaxpr = jax.make_jaxpr(f)(x)
         y_ref = jax.core.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, x)
-    y = rust_jaxpr_interpreter.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, x)
+    y = ojx.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, x)
 
     assert y[0].dtype == np.int64
     assert all(np.array_equal(a, b) for a, b in zip(y_ref, y, strict=True))
@@ -90,7 +90,7 @@ def test_eval_jaxpr_bool_passthrough():
 
     closed_jaxpr = jax.make_jaxpr(f)(mask)
 
-    y = rust_jaxpr_interpreter.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, mask)
+    y = ojx.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, mask)
 
     assert y[0].dtype == np.bool_
     assert np.array_equal(y[0], mask)
@@ -106,6 +106,6 @@ def test_eval_jaxpr_dtype_mismatch():
     # Passing a float64 array into a Jaxpr traced for float32 must raise instead of casting.
     x_float64 = np.array([1.0, 2, 3], dtype=np.float64)
     with pytest.raises(TypeError, match="dtype"):
-        rust_jaxpr_interpreter.eval_jaxpr(
+        ojx.eval_jaxpr(
             closed_jaxpr.jaxpr, closed_jaxpr.consts, x_float64
         )
