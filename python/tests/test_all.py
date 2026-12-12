@@ -30,9 +30,7 @@ def test_eval_jaxpr(closed_jaxpr_and_args: JaxprAndArgs):
 
     with jax.enable_x64():
         y_ref = jax.core.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, *args)
-    y = ojx.eval_jaxpr(
-        closed_jaxpr.jaxpr, closed_jaxpr.consts, *args
-    )
+    y = ojx.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, *args)
 
     assert all(np.allclose(a, b) for a, b in zip(y_ref, y, strict=True))
 
@@ -106,6 +104,4 @@ def test_eval_jaxpr_dtype_mismatch():
     # Passing a float64 array into a Jaxpr traced for float32 must raise instead of casting.
     x_float64 = np.array([1.0, 2, 3], dtype=np.float64)
     with pytest.raises(TypeError, match="dtype"):
-        ojx.eval_jaxpr(
-            closed_jaxpr.jaxpr, closed_jaxpr.consts, x_float64
-        )
+        ojx.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, x_float64)

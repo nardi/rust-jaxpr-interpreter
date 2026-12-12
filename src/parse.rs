@@ -1,0 +1,234 @@
+//! Conversion from the Python Jaxpr objects to the Rust representation in `jaxpr`.
+//!
+//! The conversion reads the attributes of the JAX objects and copies all values, so the result
+//! contains no references to Python objects. This module also contains `PyDynArray`, which reads a
+//! NumPy array argument as a view without a copy. The parameters of each primitive are parsed in
+//! its own module in `primitives`.
+
+use std::collections::HashMap;
+
+use numpy::PyArrayLikeDyn;
+use pyo3::{
+    exceptions::{PyTypeError, PyValueError},
+    prelude::*,
+    types::PyDict,
+};
+
+use crate::dtype::{DType, DynValue};
+use crate::jaxpr::{
+    AbstractValue, Atom, ClosedJaxpr, Equation, InputVariable, Jaxpr, VariableIndex,
+};
+use crate::primitives::parse_primitive;
+
+/// A NumPy array of one of the supported dtypes, read without a copy.
+///
+/// Each variant contains a `PyArrayLikeDyn` whose element type is the dtype of the NumPy array.
+#[derive(Debug)]
+pub enum PyDynArray<'py> {
+    Bool(PyArrayLikeDyn<'py, bool>),
+    I32(PyArrayLikeDyn<'py, i32>),
+    I64(PyArrayLikeDyn<'py, i64>),
+    F32(PyArrayLikeDyn<'py, f32>),
+    F64(PyArrayLikeDyn<'py, f64>),
+}
+
+impl PyDynArray<'_> {
+    /// Create a dtype-generic view of the NumPy array, without a copy.
+    pub fn as_view(&self) -> DynValue<'_> {
+        match self {
+            PyDynArray::Bool(array) => DynValue::Bool(array.as_array().into()),
+            PyDynArray::I32(array) => DynValue::I32(array.as_array().into()),
+            PyDynArray::I64(array) => DynValue::I64(array.as_array().into()),
+            PyDynArray::F32(array) => DynValue::F32(array.as_array().into()),
+            PyDynArray::F64(array) => DynValue::F64(array.as_array().into()),
+        }
+    }
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for PyDynArray<'py> {
+    type Error = PyErr;
+
+    fn extract(object: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        // JAX represents literals with a few custom scalar and array types. Some (like
+        // TypedNdArray) act as empty iterators and must be converted with their `__array__`
+        // method, while others (like TypedInt) have no `__array__` method. Both cases become a
+        // NumPy array with the dtype of the object, so that a weakly typed literal does not have
+        // the platform default dtype.
+        let array_object = match object.getattr("__array__") {
+            Ok(array_method) => array_method.call0()?,
+            Err(_) => {
+                let numpy = object.py().import("numpy")?;
+                let dtype = object.getattr("dtype")?;
+                numpy.getattr("asarray")?.call1((object, dtype))?
+            }
+        };
+
+        // The variant follows from the dtype of the array.
+        let dtype: DType = array_object.getattr("dtype")?.extract()?;
+        match dtype {
+            DType::Bool => Ok(PyDynArray::Bool(array_object.extract()?)),
+            DType::I32 => Ok(PyDynArray::I32(array_object.extract()?)),
+            DType::I64 => Ok(PyDynArray::I64(array_object.extract()?)),
+            DType::F32 => Ok(PyDynArray::F32(array_object.extract()?)),
+            DType::F64 => Ok(PyDynArray::F64(array_object.extract()?)),
+        }
+    }
+}
+
+/// Copy a NumPy array or a JAX value into an owned dtype-generic value.
+pub fn parse_owned_value(object: &Bound<'_, PyAny>) -> PyResult<DynValue<'static>> {
+    let array: PyDynArray = object.extract()?;
+    Ok(array.as_view().into_owned())
+}
+
+/// Read the shape and dtype of a JAX `ShapedArray`.
+fn parse_abstract_value(object: &Bound<'_, PyAny>) -> PyResult<AbstractValue> {
+    let shape: Vec<usize> = object.getattr("shape")?.extract()?;
+    let dtype: DType = object.getattr("dtype")?.extract()?;
+    Ok(AbstractValue {
+        shape: shape.into_boxed_slice(),
+        dtype,
+    })
+}
+
+/// Read a parameter of a primitive from the `params` dictionary of an equation.
+pub fn parse_parameter<'py, T>(parameters: &Bound<'py, PyDict>, name: &str) -> PyResult<T>
+where
+    T: for<'a> FromPyObject<'a, 'py, Error = PyErr>,
+{
+    parameters.as_any().get_item(name)?.extract()
+}
+
+/// Read a parameter that contains a `ClosedJaxpr`.
+pub fn parse_closed_jaxpr_parameter(
+    parameters: &Bound<'_, PyDict>,
+    name: &str,
+) -> PyResult<ClosedJaxpr> {
+    parse_closed_jaxpr(&parameters.as_any().get_item(name)?)
+}
+
+/// Convert a JAX `ClosedJaxpr` to the Rust representation.
+pub fn parse_closed_jaxpr(object: &Bound<'_, PyAny>) -> PyResult<ClosedJaxpr> {
+    let jaxpr = parse_jaxpr(&object.getattr("jaxpr")?)?;
+    let constants = parse_constants(&object.getattr("consts")?)?;
+    Ok(ClosedJaxpr { jaxpr, constants })
+}
+
+/// Copy a sequence of constant values.
+pub fn parse_constants(object: &Bound<'_, PyAny>) -> PyResult<Box<[DynValue<'static>]>> {
+    object
+        .try_iter()?
+        .map(|constant| parse_owned_value(&constant?))
+        .collect()
+}
+
+/// Convert a JAX `Jaxpr` to the Rust representation.
+pub fn parse_jaxpr(object: &Bound<'_, PyAny>) -> PyResult<Jaxpr> {
+    let mut numbering = VariableNumbering::default();
+    let constant_variables = numbering.parse_input_variables(&object.getattr("constvars")?)?;
+    let argument_variables = numbering.parse_input_variables(&object.getattr("invars")?)?;
+    let equations = object
+        .getattr("eqns")?
+        .try_iter()?
+        .map(|equation| numbering.parse_equation(&equation?))
+        .collect::<PyResult<Box<[Equation]>>>()?;
+    let outputs = numbering.parse_atoms(&object.getattr("outvars")?)?;
+    Ok(Jaxpr {
+        constant_variables,
+        argument_variables,
+        outputs,
+        equations,
+        variable_count: numbering.indices.len(),
+    })
+}
+
+/// The mapping from the JAX `Var` objects in one Jaxpr to variable indices.
+///
+/// A `Var` is identified by the address of the Python object. The objects exist while the Jaxpr is
+/// parsed, because the Jaxpr contains them, so an address cannot be reused.
+#[derive(Debug, Default)]
+struct VariableNumbering {
+    indices: HashMap<usize, VariableIndex>,
+}
+
+impl VariableNumbering {
+    /// Return the index of a `Var`, and assign the next free index if the `Var` is new.
+    fn index_variable(&mut self, variable: &Bound<'_, PyAny>) -> VariableIndex {
+        let next_index = self.indices.len();
+        *self
+            .indices
+            .entry(variable.as_ptr() as usize)
+            .or_insert(next_index)
+    }
+
+    /// Convert a sequence of constant or argument variables.
+    fn parse_input_variables(
+        &mut self,
+        variables: &Bound<'_, PyAny>,
+    ) -> PyResult<Box<[InputVariable]>> {
+        variables
+            .try_iter()?
+            .map(|variable| {
+                let variable = variable?;
+                Ok(InputVariable {
+                    index: self.index_variable(&variable),
+                    abstract_value: parse_abstract_value(&variable.getattr("aval")?)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Convert a JAX `Var` or `Literal`.
+    fn parse_atom(&mut self, atom: &Bound<'_, PyAny>) -> PyResult<Atom> {
+        // A `Literal` has a `val` attribute, and a `Var` does not.
+        let Ok(literal_value) = atom.getattr("val") else {
+            return Ok(Atom::Variable(self.index_variable(atom)));
+        };
+        let value = parse_owned_value(&literal_value)?;
+
+        // In a valid Jaxpr the literal value always has the dtype of its abstract value.
+        let declared_dtype: DType = atom.getattr("aval")?.getattr("dtype")?.extract()?;
+        if value.dtype() != declared_dtype {
+            return Err(PyTypeError::new_err(format!(
+                "A literal has dtype `{}`, but its abstract value has dtype `{}`.",
+                value.dtype().name(),
+                declared_dtype.name()
+            )));
+        }
+        Ok(Atom::Literal(value))
+    }
+
+    /// Convert a sequence of atoms.
+    fn parse_atoms(&mut self, atoms: &Bound<'_, PyAny>) -> PyResult<Box<[Atom]>> {
+        atoms
+            .try_iter()?
+            .map(|atom| self.parse_atom(&atom?))
+            .collect()
+    }
+
+    /// Convert a JAX `JaxprEqn`.
+    fn parse_equation(&mut self, equation: &Bound<'_, PyAny>) -> PyResult<Equation> {
+        let primitive_name: String = equation.getattr("primitive")?.getattr("name")?.extract()?;
+        let parameters = equation.getattr("params")?.cast_into::<PyDict>()?;
+        let primitive = parse_primitive(&primitive_name, &parameters)?;
+        let inputs = self.parse_atoms(&equation.getattr("invars")?)?;
+        let outputs = equation
+            .getattr("outvars")?
+            .try_iter()?
+            .map(|variable| Ok(self.index_variable(&variable?)))
+            .collect::<PyResult<Box<[VariableIndex]>>>()?;
+        if outputs.len() != primitive.output_count(inputs.len()) {
+            return Err(PyValueError::new_err(format!(
+                "Primitive `{}` has {} outputs, but the equation declares {}.",
+                primitive_name,
+                primitive.output_count(inputs.len()),
+                outputs.len()
+            )));
+        }
+        Ok(Equation {
+            inputs,
+            outputs,
+            primitive,
+        })
+    }
+}

@@ -1,4 +1,10 @@
-use ndarray::{ArrayD, Axis, CowArray, IxDyn, Zip};
+//! The dtypes that the interpreter supports, and `DynValue`, an array of one of these dtypes.
+//!
+//! This module also contains the dispatch macros, which apply a dtype-generic expression to the
+//! array inside a `DynValue`. The primitive modules use them, so that each primitive states its
+//! supported dtypes in one place.
+
+use ndarray::{ArrayD, CowArray, IxDyn, Zip};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyArrayDyn};
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
@@ -85,6 +91,17 @@ impl<'a> DynValue<'a> {
         }
     }
 
+    /// Return the size of each axis.
+    pub fn shape(&self) -> &[usize] {
+        match self {
+            DynValue::Bool(array) => array.shape(),
+            DynValue::I32(array) => array.shape(),
+            DynValue::I64(array) => array.shape(),
+            DynValue::F32(array) => array.shape(),
+            DynValue::F64(array) => array.shape(),
+        }
+    }
+
     /// Create a new value viewing the data of this one.
     pub fn view(&self) -> DynValue<'_> {
         match self {
@@ -114,7 +131,7 @@ impl<'a> DynValue<'a> {
     /// loop condition. Errors if the value is not a single-element boolean array.
     pub fn as_scalar_bool(&self) -> PyResult<bool> {
         match self {
-            DynValue::Bool(array) => single_element(array),
+            DynValue::Bool(array) => read_single_element(array),
             other => Err(PyTypeError::new_err(format!(
                 "Expected a boolean scalar, but got a value of dtype `{}`",
                 other.dtype().name()
@@ -126,8 +143,8 @@ impl<'a> DynValue<'a> {
     /// Errors if the value is not a single-element integer array.
     pub fn as_scalar_index(&self) -> PyResult<i64> {
         match self {
-            DynValue::I32(array) => single_element(array).map(i64::from),
-            DynValue::I64(array) => single_element(array),
+            DynValue::I32(array) => read_single_element(array).map(i64::from),
+            DynValue::I64(array) => read_single_element(array),
             other => Err(PyTypeError::new_err(format!(
                 "Expected an integer scalar, but got a value of dtype `{}`",
                 other.dtype().name()
@@ -171,7 +188,7 @@ macro_rules! dispatch_unary_float {
 
 /// Read the single element out of a scalar (one-element) array. Errors if the array holds a
 /// different number of elements.
-fn single_element<T>(array: &CowArray<T, IxDyn>) -> PyResult<T>
+fn read_single_element<T>(array: &CowArray<T, IxDyn>) -> PyResult<T>
 where
     T: Copy,
 {
@@ -229,113 +246,23 @@ pub fn broadcast_shapes(
 /// `combine` by value.
 pub fn broadcast_zip<A, B, C>(
     primitive_name: &str,
-    lhs: &CowArray<A, IxDyn>,
-    rhs: &CowArray<B, IxDyn>,
+    left: &CowArray<A, IxDyn>,
+    right: &CowArray<B, IxDyn>,
     combine: impl Fn(A, B) -> C,
 ) -> PyResult<ArrayD<C>>
 where
     A: Copy,
     B: Copy,
 {
-    let shape = broadcast_shapes(primitive_name, lhs.shape(), rhs.shape())?;
+    let shape = broadcast_shapes(primitive_name, left.shape(), right.shape())?;
     // Both broadcasts succeed because `shape` was computed to be compatible with both operands.
-    let lhs_view = lhs.broadcast(shape.clone()).expect("shape is broadcastable");
-    let rhs_view = rhs.broadcast(shape).expect("shape is broadcastable");
-    Ok(Zip::from(&lhs_view)
-        .and(&rhs_view)
+    let left_view = left
+        .broadcast(shape.clone())
+        .expect("The shape is broadcastable.");
+    let right_view = right.broadcast(shape).expect("The shape is broadcastable.");
+    Ok(Zip::from(&left_view)
+        .and(&right_view)
         .map_collect(|&lhs_element, &rhs_element| combine(lhs_element, rhs_element)))
-}
-
-/// Broadcast an array to a new shape following the `broadcast_in_dim` primitive. Each axis `i` of
-/// the input is placed at output axis `broadcast_dimensions[i]`, with size-1 axes inserted
-/// everywhere else, after which the result is broadcast to `shape`.
-pub fn broadcast_in_dim<T>(
-    array: &CowArray<T, IxDyn>,
-    shape: &[usize],
-    broadcast_dimensions: &[usize],
-) -> PyResult<ArrayD<T>>
-where
-    T: Clone,
-{
-    // Build an intermediate shape of the output rank, carrying each input axis size at its target
-    // output position and a size of 1 everywhere else.
-    let mut intermediate_shape = vec![1usize; shape.len()];
-    for (input_axis, &output_axis) in broadcast_dimensions.iter().enumerate() {
-        intermediate_shape[output_axis] = array.shape()[input_axis];
-    }
-
-    // Reshape the input to the intermediate shape (this only inserts size-1 axes, so the number
-    // of elements is unchanged) and then broadcast it to the requested output shape.
-    let reshaped = array.to_shape(IxDyn(&intermediate_shape)).map_err(|error| {
-        PyValueError::new_err(format!(
-            "broadcast_in_dim could not reshape an array of shape {:?} to {:?}: {}",
-            array.shape(),
-            intermediate_shape,
-            error
-        ))
-    })?;
-    let broadcasted = reshaped.broadcast(IxDyn(shape)).ok_or_else(|| {
-        PyValueError::new_err(format!(
-            "broadcast_in_dim could not broadcast shape {:?} to {:?}",
-            intermediate_shape, shape
-        ))
-    })?;
-    Ok(broadcasted.to_owned())
-}
-
-/// Select elementwise between two arrays according to a boolean predicate array, taking the value
-/// from `case_true` where the predicate is true and from `case_false` where it is false. All three
-/// arrays must have the same shape, which the `select_n` primitive guarantees.
-pub fn select_elementwise<T>(
-    predicate: &CowArray<bool, IxDyn>,
-    case_false: &CowArray<T, IxDyn>,
-    case_true: &CowArray<T, IxDyn>,
-) -> PyResult<ArrayD<T>>
-where
-    T: Copy,
-{
-    if predicate.shape() != case_false.shape() || case_false.shape() != case_true.shape() {
-        return Err(PyValueError::new_err(format!(
-            "select_n requires all operands to have the same shape, got {:?}, {:?} and {:?}",
-            predicate.shape(),
-            case_false.shape(),
-            case_true.shape()
-        )));
-    }
-    Ok(Zip::from(predicate)
-        .and(case_false)
-        .and(case_true)
-        .map_collect(|&chosen, &false_value, &true_value| {
-            if chosen { true_value } else { false_value }
-        }))
-}
-
-/// Reduce an array over the given axes by repeatedly combining elements, starting from an
-/// identity value. The identity is used so that reducing over an empty axis returns it. The
-/// reduced axes are removed from the result, matching the JAX reduction primitives.
-pub fn reduce_axes<T>(
-    array: &CowArray<T, IxDyn>,
-    axes: &[usize],
-    identity: T,
-    combine: impl Fn(T, T) -> T,
-) -> ArrayD<T>
-where
-    T: Copy,
-{
-    // Remove axes from highest to lowest, so that removing one does not shift the indices of the
-    // axes still to be removed.
-    let mut sorted_axes = axes.to_vec();
-    sorted_axes.sort_unstable_by(|left, right| right.cmp(left));
-
-    let mut result = array.to_owned();
-    for axis in sorted_axes {
-        result = result.map_axis(Axis(axis), |lane| {
-            lane.iter()
-                .copied()
-                .fold(identity, |accumulator, element| combine(accumulator, element))
-        });
-    }
-    result
 }
 
 /// Evaluate a dtype-generic expression on a numeric value, wrapping the result in the same
@@ -369,18 +296,18 @@ macro_rules! dispatch_unary_numeric {
 /// primitive. JAX inserts explicit `convert_element_type` operations during tracing, so operands
 /// of a binary primitive in a valid Jaxpr always have equal dtypes and no promotion is needed.
 macro_rules! dispatch_binary_numeric {
-    ($primitive_name:expr, $lhs_value:expr, $rhs_value:expr, |$lhs:ident, $rhs:ident| $body:expr) => {
+    ($primitive_name:expr, $lhs_value:expr, $rhs_value:expr, |$left:ident, $right:ident| $body:expr) => {
         match ($lhs_value, $rhs_value) {
-            ($crate::dtype::DynValue::I32($lhs), $crate::dtype::DynValue::I32($rhs)) => {
+            ($crate::dtype::DynValue::I32($left), $crate::dtype::DynValue::I32($right)) => {
                 Ok($crate::dtype::DynValue::I32(($body).into()))
             }
-            ($crate::dtype::DynValue::I64($lhs), $crate::dtype::DynValue::I64($rhs)) => {
+            ($crate::dtype::DynValue::I64($left), $crate::dtype::DynValue::I64($right)) => {
                 Ok($crate::dtype::DynValue::I64(($body).into()))
             }
-            ($crate::dtype::DynValue::F32($lhs), $crate::dtype::DynValue::F32($rhs)) => {
+            ($crate::dtype::DynValue::F32($left), $crate::dtype::DynValue::F32($right)) => {
                 Ok($crate::dtype::DynValue::F32(($body).into()))
             }
-            ($crate::dtype::DynValue::F64($lhs), $crate::dtype::DynValue::F64($rhs)) => {
+            ($crate::dtype::DynValue::F64($left), $crate::dtype::DynValue::F64($right)) => {
                 Ok($crate::dtype::DynValue::F64(($body).into()))
             }
             (lhs_other, rhs_other) => Err(pyo3::exceptions::PyTypeError::new_err(format!(
@@ -397,36 +324,46 @@ macro_rules! dispatch_binary_numeric {
 /// comparison closure receives the two elements by value and returns a `bool`. Every dtype is
 /// supported, so this covers comparisons like `eq` and `lt` (booleans compare as `false < true`).
 macro_rules! dispatch_binary_compare {
-    ($primitive_name:expr, $lhs_value:expr, $rhs_value:expr, |$lhs:ident, $rhs:ident| $body:expr) => {
+    ($primitive_name:expr, $lhs_value:expr, $rhs_value:expr, |$left:ident, $right:ident| $body:expr) => {
         match ($lhs_value, $rhs_value) {
-            ($crate::dtype::DynValue::Bool(lhs), $crate::dtype::DynValue::Bool(rhs)) => {
+            ($crate::dtype::DynValue::Bool(left), $crate::dtype::DynValue::Bool(right)) => {
                 Ok($crate::dtype::DynValue::Bool(
-                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
-                        .into(),
+                    $crate::dtype::broadcast_zip($primitive_name, left, right, |$left, $right| {
+                        $body
+                    })?
+                    .into(),
                 ))
             }
-            ($crate::dtype::DynValue::I32(lhs), $crate::dtype::DynValue::I32(rhs)) => {
+            ($crate::dtype::DynValue::I32(left), $crate::dtype::DynValue::I32(right)) => {
                 Ok($crate::dtype::DynValue::Bool(
-                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
-                        .into(),
+                    $crate::dtype::broadcast_zip($primitive_name, left, right, |$left, $right| {
+                        $body
+                    })?
+                    .into(),
                 ))
             }
-            ($crate::dtype::DynValue::I64(lhs), $crate::dtype::DynValue::I64(rhs)) => {
+            ($crate::dtype::DynValue::I64(left), $crate::dtype::DynValue::I64(right)) => {
                 Ok($crate::dtype::DynValue::Bool(
-                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
-                        .into(),
+                    $crate::dtype::broadcast_zip($primitive_name, left, right, |$left, $right| {
+                        $body
+                    })?
+                    .into(),
                 ))
             }
-            ($crate::dtype::DynValue::F32(lhs), $crate::dtype::DynValue::F32(rhs)) => {
+            ($crate::dtype::DynValue::F32(left), $crate::dtype::DynValue::F32(right)) => {
                 Ok($crate::dtype::DynValue::Bool(
-                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
-                        .into(),
+                    $crate::dtype::broadcast_zip($primitive_name, left, right, |$left, $right| {
+                        $body
+                    })?
+                    .into(),
                 ))
             }
-            ($crate::dtype::DynValue::F64(lhs), $crate::dtype::DynValue::F64(rhs)) => {
+            ($crate::dtype::DynValue::F64(left), $crate::dtype::DynValue::F64(right)) => {
                 Ok($crate::dtype::DynValue::Bool(
-                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
-                        .into(),
+                    $crate::dtype::broadcast_zip($primitive_name, left, right, |$left, $right| {
+                        $body
+                    })?
+                    .into(),
                 ))
             }
             (lhs_other, rhs_other) => Err(pyo3::exceptions::PyTypeError::new_err(format!(
@@ -443,24 +380,30 @@ macro_rules! dispatch_binary_compare {
 /// wrapping the result in that same variant. This covers `and` and `or`, which are logical on
 /// booleans and bitwise on integers, matching JAX. Floating point inputs produce a `TypeError`.
 macro_rules! dispatch_binary_bool_int {
-    ($primitive_name:expr, $lhs_value:expr, $rhs_value:expr, |$lhs:ident, $rhs:ident| $body:expr) => {
+    ($primitive_name:expr, $lhs_value:expr, $rhs_value:expr, |$left:ident, $right:ident| $body:expr) => {
         match ($lhs_value, $rhs_value) {
-            ($crate::dtype::DynValue::Bool(lhs), $crate::dtype::DynValue::Bool(rhs)) => {
+            ($crate::dtype::DynValue::Bool(left), $crate::dtype::DynValue::Bool(right)) => {
                 Ok($crate::dtype::DynValue::Bool(
-                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
-                        .into(),
+                    $crate::dtype::broadcast_zip($primitive_name, left, right, |$left, $right| {
+                        $body
+                    })?
+                    .into(),
                 ))
             }
-            ($crate::dtype::DynValue::I32(lhs), $crate::dtype::DynValue::I32(rhs)) => {
+            ($crate::dtype::DynValue::I32(left), $crate::dtype::DynValue::I32(right)) => {
                 Ok($crate::dtype::DynValue::I32(
-                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
-                        .into(),
+                    $crate::dtype::broadcast_zip($primitive_name, left, right, |$left, $right| {
+                        $body
+                    })?
+                    .into(),
                 ))
             }
-            ($crate::dtype::DynValue::I64(lhs), $crate::dtype::DynValue::I64(rhs)) => {
+            ($crate::dtype::DynValue::I64(left), $crate::dtype::DynValue::I64(right)) => {
                 Ok($crate::dtype::DynValue::I64(
-                    $crate::dtype::broadcast_zip($primitive_name, lhs, rhs, |$lhs, $rhs| $body)?
-                        .into(),
+                    $crate::dtype::broadcast_zip($primitive_name, left, right, |$left, $right| {
+                        $body
+                    })?
+                    .into(),
                 ))
             }
             (lhs_other, rhs_other) => Err(pyo3::exceptions::PyTypeError::new_err(format!(
