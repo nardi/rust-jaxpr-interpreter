@@ -6,7 +6,7 @@ mod interpreter;
 mod jaxpr;
 
 #[pymodule]
-mod rust_jaxpr_interpreter {
+mod _native {
     use std::env;
 
     use super::interpreter::Interpreter;
@@ -27,7 +27,7 @@ mod rust_jaxpr_interpreter {
         consts: Vec<PyDynArray<'py>>,
         args: Vec<PyDynArray<'py>>,
     ) -> PyResult<Bound<'py, PyList>> {
-        if env::var("RJI_PRINT_JAXPR").is_ok() {
+        if env::var("OXIJAX_PRINT_JAXPR").is_ok() {
             // Print the input arguments to check they are correct.
             println!("jaxpr: {:#?}", jaxpr);
             println!("consts: {:?}", consts);

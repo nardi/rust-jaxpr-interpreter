@@ -6,7 +6,7 @@ import logging
 import jax
 import jax.core
 
-from .rust_jaxpr_interpreter import eval_jaxpr
+from ._native import eval_jaxpr
 
 logger = logging.getLogger(__name__)
 

@@ -9,7 +9,7 @@ def test_optimistix_root_find():
     import jax.numpy as jnp
     import optimistix as optx
 
-    import rust_jaxpr_interpreter as rji
+    import oxijax as ojx
 
     # Often import when doing scientific work
     jax.config.update("jax_enable_x64", True)
@@ -23,6 +23,6 @@ def test_optimistix_root_find():
     solver = optx.Newton(rtol=1e-8, atol=1e-8)
     y0 = (jnp.array(0.0), jnp.zeros((2, 2)))
     # sol = jax.jit(lambda y0: optx.root_find(fn, solver, y0))(y0)
-    sol = rji.jit(lambda y0: optx.root_find(fn, solver, y0))(y0)
+    sol = ojx.jit(lambda y0: optx.root_find(fn, solver, y0))(y0)
 
     print(sol)
