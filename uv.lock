@@ -1,5 +1,5 @@
 version = 1
-revision = 2
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.13'",
@@ -263,6 +263,29 @@ wheels = [
 ]
 
 [[package]]
+name = "oxijax"
+source = { editable = "." }
+dependencies = [
+    { name = "jax" },
+    { name = "numpy" },
+]
+
+[package.optional-dependencies]
+tests = [
+    { name = "optimistix" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "jax", specifier = ">=0.4.13" },
+    { name = "numpy", specifier = ">=2.4.2" },
+    { name = "optimistix", marker = "extra == 'tests'" },
+    { name = "pytest", marker = "extra == 'tests'" },
+]
+provides-extras = ["tests"]
+
+[[package]]
 name = "packaging"
 version = "26.0"
 source = { registry = "https://pypi.org/simple" }
@@ -304,29 +327,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/d1/db/7ef3487e0fb0049dd
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3b/ab/b3226f0bd7cdcf710fbede2b3548584366da3b19b5021e74f5bde2a8fa3f/pytest-9.0.2-py3-none-any.whl", hash = "sha256:711ffd45bf766d5264d487b917733b453d917afd2b0ad65223959f59089f875b", size = 374801, upload-time = "2025-12-06T21:30:49.154Z" },
 ]
-
-[[package]]
-name = "rust-jaxpr-interpreter"
-source = { editable = "." }
-dependencies = [
-    { name = "jax" },
-    { name = "numpy" },
-]
-
-[package.optional-dependencies]
-tests = [
-    { name = "optimistix" },
-    { name = "pytest" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "jax", specifier = ">=0.4.13" },
-    { name = "numpy", specifier = ">=2.4.2" },
-    { name = "optimistix", marker = "extra == 'tests'" },
-    { name = "pytest", marker = "extra == 'tests'" },
-]
-provides-extras = ["tests"]
 
 [[package]]
 name = "scipy"

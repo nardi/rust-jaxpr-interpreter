@@ -3,7 +3,7 @@ requires = ["maturin>=1.12,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "rust-jaxpr-interpreter"
+name = "oxijax"
 requires-python = ">=3.11"
 license = { file = "LICENSE.md" }
 classifiers = [
@@ -16,4 +16,5 @@ dependencies = ["jax>=0.4.13", "numpy>=2.4.2"]
 [project.optional-dependencies]
 tests = ["pytest", "optimistix"]
 [tool.maturin]
+module-name = "oxijax._native"
 python-source = "python"
