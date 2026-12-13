@@ -120,11 +120,21 @@ arrays.
 - Arrays with the dtypes `bool`, `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`,
   `uint32`, `uint64`, `float32` and `float64`. Integer overflow and integer division by
   zero have the same results as in XLA.
-- Unary elementwise primitives: `integer_pow`, `sin`, `tanh`, `sinh`, `exp`, `log`,
-  `sqrt`, `abs`, `neg`, `copy`, `not` and `is_finite`.
-- Binary elementwise primitives: `add`, `sub`, `mul`, `div`, `rem`, `max`, `lt`, `eq`,
-  `and` and `or`, with NumPy broadcasting rules.
-- The `convert_element_type` primitive, for each pair of supported dtypes.
+- Unary elementwise primitives: `integer_pow`, `sin`, `cos`, `tan`, `asin`, `acos`,
+  `atan`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `exp`, `exp2`, `expm1`,
+  `log`, `log1p`, `logistic`, `sqrt`, `rsqrt`, `cbrt`, `square`, `abs`, `neg`, `sign`,
+  `floor`, `ceil`, `round`, `copy`, `not`, `is_finite`, `population_count`, `clz`,
+  `erf`, `erfc`, `erf_inv`, `lgamma` and `digamma`.
+- Binary elementwise primitives: `add`, `add_any`, `sub`, `mul`, `div`, `rem`, `pow`,
+  `max`, `min`, `atan2`, `nextafter`, `lt`, `le`, `gt`, `ge`, `eq`, `ne`, `and`, `or`,
+  `xor`, `shift_left`, `shift_right_arithmetic` and `shift_right_logical`, with NumPy
+  broadcasting rules.
+- The `clamp` primitive, with scalar or array bounds.
+- The `convert_element_type` primitive, for each pair of supported dtypes, and the
+  `bitcast_convert_type` primitive, for each pair of numeric dtypes.
+- Primitives that return their operands unchanged: `stop_gradient`,
+  `optimization_barrier`, and the Equinox primitives `nonbatchable`,
+  `nondifferentiable_backward` and `nontraceable`.
 - Reductions: `reduce_sum`, `reduce_max` and `reduce_and`.
 - Shape primitives: `broadcast_in_dim`.
 - Selection and control flow: `select_n` with a boolean predicate and two cases, `while`
@@ -134,6 +144,8 @@ arrays.
 ### Limits
 
 - Other dtypes, such as `float16`, `bfloat16` and complex numbers, are not supported.
+- For `float32` inputs, `lgamma` and `digamma` can differ from the XLA results by up to
+  1e-6 near their zeros. The oxijax results are closer to the exact values.
 - Programs that use other primitives do not run. For example,
   [Optimistix](https://github.com/patrick-kidger/optimistix) needs linear algebra and
   indexing primitives, and primitives that Equinox defines.
