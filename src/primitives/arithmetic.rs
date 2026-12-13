@@ -95,9 +95,140 @@ macro_rules! implement_float_arithmetic {
 
 implement_float_arithmetic!(f32, f64);
 
+/// Shifts on one integer element type, with the results that XLA computes.
+///
+/// A shift count is valid when it is at least zero and below the bit width. For an invalid count, a
+/// left shift and a logical right shift return zero. An arithmetic right shift returns the sign
+/// fill. The bits of the sign fill are all equal to the highest bit of the element. The highest bit
+/// acts as the sign bit for unsigned types too.
+pub trait XlaShift: Copy {
+    /// Shift the element left by `count` bits, filling with zero bits.
+    fn xla_shift_left(self, count: Self) -> Self;
+    /// Shift the element right by `count` bits, filling with copies of the highest bit.
+    fn xla_shift_right_arithmetic(self, count: Self) -> Self;
+    /// Shift the element right by `count` bits, filling with zero bits.
+    fn xla_shift_right_logical(self, count: Self) -> Self;
+}
+
+/// Return the shift count as `u32` when the count is at least zero and below `bits`.
+fn convert_shift_count<T: TryInto<u32>>(count: T, bits: u32) -> Option<u32> {
+    count.try_into().ok().filter(|amount| *amount < bits)
+}
+
+/// Implement `XlaShift` for integer types. Each entry lists the element type, the signed type with
+/// the same width and the unsigned type with the same width.
+macro_rules! implement_integer_shift {
+    ($($element:ty, $signed:ty, $unsigned:ty);+ $(;)?) => {
+        $(impl XlaShift for $element {
+            fn xla_shift_left(self, count: Self) -> Self {
+                match convert_shift_count(count, <$element>::BITS) {
+                    Some(amount) => self << amount,
+                    None => 0,
+                }
+            }
+
+            fn xla_shift_right_arithmetic(self, count: Self) -> Self {
+                // An invalid count shifts by one less than the width, which fills with the sign.
+                let amount = convert_shift_count(count, <$element>::BITS)
+                    .unwrap_or(<$element>::BITS - 1);
+                ((self as $signed) >> amount) as Self
+            }
+
+            fn xla_shift_right_logical(self, count: Self) -> Self {
+                match convert_shift_count(count, <$element>::BITS) {
+                    Some(amount) => ((self as $unsigned) >> amount) as Self,
+                    None => 0,
+                }
+            }
+        })+
+    };
+}
+
+implement_integer_shift!(
+    i8, i8, u8;
+    i16, i16, u16;
+    i32, i32, u32;
+    i64, i64, u64;
+    u8, i8, u8;
+    u16, i16, u16;
+    u32, i32, u32;
+    u64, i64, u64;
+);
+
+/// Floating point types with the `nextafter` operation.
+pub trait XlaNextAfter: Copy {
+    /// Return the next representable value after `self` in the direction of `toward`.
+    ///
+    /// The result is NaN when either element is NaN. When both elements are equal, the result is
+    /// `toward`, so the sign of a zero follows `toward`.
+    fn xla_next_after(self, toward: Self) -> Self;
+}
+
+/// Implement `XlaNextAfter` for floating point types with the `next_up` and `next_down` methods of
+/// the standard library.
+macro_rules! implement_float_next_after {
+    ($($element:ty),+) => {
+        $(impl XlaNextAfter for $element {
+            fn xla_next_after(self, toward: Self) -> Self {
+                if self.is_nan() || toward.is_nan() {
+                    <$element>::NAN
+                } else if self == toward {
+                    toward
+                } else if self < toward {
+                    self.next_up()
+                } else {
+                    self.next_down()
+                }
+            }
+        })+
+    };
+}
+
+implement_float_next_after!(f32, f64);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Signed shifts return zero for a count at or above the width, and the sign fill for an
+    /// arithmetic right shift.
+    #[test]
+    fn signed_shifts_return_xla_results_for_invalid_counts() {
+        assert_eq!(1i8.xla_shift_left(3), 8);
+        assert_eq!(1i8.xla_shift_left(8), 0);
+        assert_eq!(1i8.xla_shift_left(-1), 0);
+        assert_eq!((-128i8).xla_shift_right_logical(7), 1);
+        assert_eq!((-128i8).xla_shift_right_logical(8), 0);
+        assert_eq!((-128i8).xla_shift_right_arithmetic(8), -1);
+        assert_eq!(127i8.xla_shift_right_arithmetic(i8::MIN), 0);
+        assert_eq!((-2i32).xla_shift_right_arithmetic(1), -1);
+    }
+
+    /// Unsigned shifts fill an arithmetic right shift with the highest bit, and return zero for
+    /// an invalid count.
+    #[test]
+    fn unsigned_shifts_return_xla_results_for_invalid_counts() {
+        assert_eq!(128u8.xla_shift_right_arithmetic(1), 192);
+        assert_eq!(255u8.xla_shift_right_arithmetic(9), 255);
+        assert_eq!(1u8.xla_shift_right_arithmetic(9), 0);
+        assert_eq!(u64::MAX.xla_shift_left(u64::MAX), 0);
+        assert_eq!(u64::MAX.xla_shift_right_logical(63), 1);
+        assert_eq!(u32::MAX.xla_shift_right_logical(32), 0);
+    }
+
+    /// The next value of a float follows the direction of `toward`, and the result is NaN when
+    /// either operand is NaN.
+    #[test]
+    fn next_after_moves_one_representable_step() {
+        assert_eq!(1.0f32.xla_next_after(2.0), 1.0 + f32::EPSILON);
+        assert_eq!(1.0f64.xla_next_after(0.0), 1.0 - f64::EPSILON / 2.0);
+        assert_eq!(0.0f64.xla_next_after(-1.0), -f64::from_bits(1));
+        assert_eq!((-0.0f32).xla_next_after(1.0), f32::from_bits(1));
+        assert_eq!(f32::INFINITY.xla_next_after(f32::INFINITY), f32::INFINITY);
+        assert_eq!(0.0f64.xla_next_after(-0.0).to_bits(), (-0.0f64).to_bits());
+        assert!(f32::NAN.xla_next_after(1.0).is_nan());
+        assert!(1.0f64.xla_next_after(f64::NAN).is_nan());
+    }
 
     /// Signed integer operations wrap around and return the XLA results for division by zero.
     #[test]

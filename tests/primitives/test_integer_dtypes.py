@@ -96,3 +96,13 @@ def test_convert_element_type_between_dtypes(source, target, assert_matches_jax)
     assert_matches_jax(
         lambda x: jax.lax.convert_element_type(x, target), values, enable_x64=enable_x64
     )
+
+
+@pytest.mark.parametrize("dtype", INTEGER_DTYPES)
+def test_reduce_sum_without_promotion(dtype, assert_matches_jax):
+    """The `reduce_sum` primitive wraps around for each integer dtype. `jnp.sum` promotes small
+    integer dtypes, so the test calls `jax.lax.reduce_sum` directly."""
+    left, _ = edge_case_operands(dtype)
+    assert_matches_jax(
+        lambda x: jax.lax.reduce_sum(x, axes=(0,)), left, enable_x64=requires_x64(dtype)
+    )
