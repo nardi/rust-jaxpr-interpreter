@@ -30,8 +30,8 @@ def test_binary_float(f, assert_matches_jax):
     "f",
     [
         lambda a, b: a - b,
-        # `jax.lax.div` truncates toward zero for integers, matching Rust's `/`. Python's `//`
-        # would instead lower to floor division, which is a different primitive.
+        # `jax.lax.div` truncates toward zero for integers. Python's `//` would instead lower to
+        # floor division, which is a different primitive.
         jax.lax.div,
         jnp.maximum,
         jnp.less,

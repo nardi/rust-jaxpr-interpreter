@@ -117,11 +117,13 @@ arrays.
 
 ### Current support
 
-- Arrays with the dtypes `bool`, `int32`, `int64`, `float32` and `float64`.
+- Arrays with the dtypes `bool`, `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`,
+  `uint32`, `uint64`, `float32` and `float64`. Integer overflow and integer division by
+  zero have the same results as in XLA.
 - Unary elementwise primitives: `integer_pow`, `sin`, `tanh`, `sinh`, `exp`, `log`,
   `sqrt`, `abs`, `neg`, `copy`, `not` and `is_finite`.
-- Binary elementwise primitives: `add`, `sub`, `mul`, `div`, `max`, `lt`, `eq`, `and`
-  and `or`, with NumPy broadcasting rules.
+- Binary elementwise primitives: `add`, `sub`, `mul`, `div`, `rem`, `max`, `lt`, `eq`,
+  `and` and `or`, with NumPy broadcasting rules.
 - The `convert_element_type` primitive, for each pair of supported dtypes.
 - Reductions: `reduce_sum`, `reduce_max` and `reduce_and`.
 - Shape primitives: `broadcast_in_dim`.
@@ -131,8 +133,7 @@ arrays.
 
 ### Limits
 
-- Other dtypes, such as unsigned integers, `float16` and complex numbers, are not
-  supported.
+- Other dtypes, such as `float16`, `bfloat16` and complex numbers, are not supported.
 - Programs that use other primitives do not run. For example,
   [Optimistix](https://github.com/patrick-kidger/optimistix) needs linear algebra and
   indexing primitives, and primitives that Equinox defines.

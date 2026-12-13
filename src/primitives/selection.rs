@@ -41,29 +41,32 @@ fn select_between_two_cases<'r>(
     case_false: &DynValue,
     case_true: &DynValue,
 ) -> PyResult<DynValue<'r>> {
-    match (case_false, case_true) {
-        (DynValue::Bool(case_false), DynValue::Bool(case_true)) => Ok(DynValue::Bool(
-            select_elementwise(predicate, case_false, case_true)?.into(),
-        )),
-        (DynValue::I32(case_false), DynValue::I32(case_true)) => Ok(DynValue::I32(
-            select_elementwise(predicate, case_false, case_true)?.into(),
-        )),
-        (DynValue::I64(case_false), DynValue::I64(case_true)) => Ok(DynValue::I64(
-            select_elementwise(predicate, case_false, case_true)?.into(),
-        )),
-        (DynValue::F32(case_false), DynValue::F32(case_true)) => Ok(DynValue::F32(
-            select_elementwise(predicate, case_false, case_true)?.into(),
-        )),
-        (DynValue::F64(case_false), DynValue::F64(case_true)) => Ok(DynValue::F64(
-            select_elementwise(predicate, case_false, case_true)?.into(),
-        )),
-        (case_false_other, case_true_other) => Err(PyTypeError::new_err(format!(
-            "The primitive `select_n` received cases with the different dtypes `{}` and `{}`.",
-            case_false_other.dtype().name(),
-            case_true_other.dtype().name()
-        ))),
-    }
+    select_between_cases_of_each_dtype!(
+        predicate,
+        case_false,
+        case_true,
+        [Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64]
+    )
 }
+
+/// Match the pair of cases on their dtype and call `select_elementwise` for each pair of equal
+/// dtypes in the list. Other pairs raise `TypeError`.
+macro_rules! select_between_cases_of_each_dtype {
+    ($predicate:expr, $case_false:expr, $case_true:expr, [$($variant:ident),+ $(,)?]) => {
+        match ($case_false, $case_true) {
+            $((DynValue::$variant(case_false), DynValue::$variant(case_true)) => Ok(
+                DynValue::$variant(select_elementwise($predicate, case_false, case_true)?.into()),
+            ),)+
+            (case_false_other, case_true_other) => Err(PyTypeError::new_err(format!(
+                "The primitive `select_n` received cases with the different dtypes `{}` and `{}`.",
+                case_false_other.dtype().name(),
+                case_true_other.dtype().name()
+            ))),
+        }
+    };
+}
+
+use select_between_cases_of_each_dtype;
 
 /// Select elementwise between two arrays according to a boolean predicate array, taking the value
 /// from `case_true` where the predicate is true and from `case_false` where it is false. All three
