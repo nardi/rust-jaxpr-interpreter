@@ -9,6 +9,7 @@ mod interpreter;
 mod jaxpr;
 mod parse;
 mod primitives;
+mod simd;
 
 use pyo3::prelude::*;
 
