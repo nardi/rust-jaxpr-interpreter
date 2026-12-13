@@ -5,6 +5,7 @@
 //! primitive name to a variant. A primitive that is not in this mapping raises
 //! `NotImplementedError` when the Jaxpr is parsed, before any evaluation.
 
+mod arithmetic;
 mod binary;
 mod control_flow;
 mod conversion;

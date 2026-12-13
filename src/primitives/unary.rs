@@ -4,14 +4,10 @@
 //! returns a boolean array. The cast `convert_element_type` is in `conversion`, because its
 //! parameter selects the output dtype.
 
-use pyo3::{
-    PyResult,
-    exceptions::{PyTypeError, PyValueError},
-    prelude::*,
-    types::PyDict,
-};
+use pyo3::{PyResult, exceptions::PyValueError, prelude::*, types::PyDict};
 
-use crate::dtype::{DynValue, dispatch_unary_float, dispatch_unary_numeric};
+use super::arithmetic::XlaArithmetic;
+use crate::dtype::{DynValue, dispatch_elementwise_unary, dispatch_elementwise_unary_into};
 use crate::parse::parse_parameter;
 
 /// An elementwise primitive with one operand.
@@ -77,22 +73,42 @@ impl UnaryOperation {
         let name = self.name();
         match self {
             UnaryOperation::IntegerPow { exponent } => evaluate_integer_pow(exponent, value),
-            UnaryOperation::Sin => dispatch_unary_float!(name, value, |array| array.sin()),
-            UnaryOperation::Tanh => dispatch_unary_float!(name, value, |array| array.tanh()),
-            UnaryOperation::Sinh => dispatch_unary_float!(name, value, |array| array.sinh()),
-            UnaryOperation::Exp => dispatch_unary_float!(name, value, |array| array.exp()),
-            UnaryOperation::Log => dispatch_unary_float!(name, value, |array| array.ln()),
-            UnaryOperation::Sqrt => dispatch_unary_float!(name, value, |array| array.sqrt()),
-            UnaryOperation::Abs => {
-                dispatch_unary_numeric!(name, value, |array| array.mapv(|element| element.abs()))
+            UnaryOperation::Sin => {
+                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.sin() })
             }
-            UnaryOperation::Neg => {
-                dispatch_unary_numeric!(name, value, |array| array.mapv(|element| -element))
+            UnaryOperation::Tanh => {
+                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.tanh() })
             }
+            UnaryOperation::Sinh => {
+                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.sinh() })
+            }
+            UnaryOperation::Exp => {
+                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.exp() })
+            }
+            UnaryOperation::Log => {
+                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.ln() })
+            }
+            UnaryOperation::Sqrt => {
+                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.sqrt() })
+            }
+            // The absolute value of the smallest signed integer wraps around to itself, as in XLA.
+            UnaryOperation::Abs => dispatch_elementwise_unary!(name, value, {
+                [I8, I16, I32, I64] => |element| element.wrapping_abs(),
+                [F32, F64] => |element| element.abs(),
+            }),
+            UnaryOperation::Neg => dispatch_elementwise_unary!(name, value, {
+                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] => |element| element.xla_neg(),
+            }),
             // `copy` returns the value unchanged for every dtype.
             UnaryOperation::Copy => Ok(value.view().into_owned()),
-            UnaryOperation::Not => evaluate_not(value),
-            UnaryOperation::IsFinite => evaluate_is_finite(value),
+            // The Rust `!` operator is the logical not on booleans and the bitwise not on
+            // integers, as the JAX `not` primitive is.
+            UnaryOperation::Not => dispatch_elementwise_unary!(name, value, {
+                [Bool, I8, I16, I32, I64, U8, U16, U32, U64] => |element| !element,
+            }),
+            UnaryOperation::IsFinite => dispatch_elementwise_unary_into!(name, value, Bool, {
+                [F32, F64] => |element| element.is_finite(),
+            }),
         }
     }
 }
@@ -100,66 +116,20 @@ impl UnaryOperation {
 /// Raise each element to an integer power.
 ///
 /// An integer array can only be raised to a nonnegative power, because a negative power does not
-/// have an integer result.
+/// have an integer result. Integer powers wrap around on overflow, as in XLA.
 fn evaluate_integer_pow<'r>(exponent: i32, value: &DynValue) -> PyResult<DynValue<'r>> {
-    let nonnegative_exponent = || {
-        u32::try_from(exponent).map_err(|_| {
-            PyValueError::new_err(format!(
-                "The primitive `integer_pow` with the negative exponent {exponent} is not \
-                 supported for integer dtypes."
-            ))
-        })
-    };
-    match value {
-        DynValue::F32(array) => Ok(DynValue::F32(array.powi(exponent).into())),
-        DynValue::F64(array) => Ok(DynValue::F64(array.powi(exponent).into())),
-        DynValue::I32(array) => {
-            let exponent = nonnegative_exponent()?;
-            Ok(DynValue::I32(
-                array.mapv(|element| element.pow(exponent)).into(),
-            ))
-        }
-        DynValue::I64(array) => {
-            let exponent = nonnegative_exponent()?;
-            Ok(DynValue::I64(
-                array.mapv(|element| element.pow(exponent)).into(),
-            ))
-        }
-        other => Err(unsupported_dtype_error("integer_pow", other)),
+    if value.dtype().is_integer() && exponent < 0 {
+        return Err(PyValueError::new_err(format!(
+            "The primitive `integer_pow` with the negative exponent {exponent} is not supported \
+             for integer dtypes."
+        )));
     }
-}
-
-/// Compute the logical not of a boolean array or the bitwise not of an integer array, as the JAX
-/// `not` primitive does. The Rust `!` operator has the same meaning for both types.
-fn evaluate_not<'r>(value: &DynValue) -> PyResult<DynValue<'r>> {
-    match value {
-        DynValue::Bool(array) => Ok(DynValue::Bool(array.mapv(|element| !element).into())),
-        DynValue::I32(array) => Ok(DynValue::I32(array.mapv(|element| !element).into())),
-        DynValue::I64(array) => Ok(DynValue::I64(array.mapv(|element| !element).into())),
-        other => Err(unsupported_dtype_error("not", other)),
-    }
-}
-
-/// Test each element of a floating point array for a finite value.
-fn evaluate_is_finite<'r>(value: &DynValue) -> PyResult<DynValue<'r>> {
-    match value {
-        DynValue::F32(array) => Ok(DynValue::Bool(
-            array.mapv(|element| element.is_finite()).into(),
-        )),
-        DynValue::F64(array) => Ok(DynValue::Bool(
-            array.mapv(|element| element.is_finite()).into(),
-        )),
-        other => Err(unsupported_dtype_error("is_finite", other)),
-    }
-}
-
-/// Create the error for a primitive that does not support the dtype of its operand.
-fn unsupported_dtype_error(primitive_name: &str, value: &DynValue) -> PyErr {
-    PyTypeError::new_err(format!(
-        "The primitive `{}` is not supported for dtype `{}`.",
-        primitive_name,
-        value.dtype().name()
-    ))
+    // The exponent is nonnegative when the integer arm is reached, so the cast is exact.
+    let integer_exponent = exponent.unsigned_abs();
+    dispatch_elementwise_unary!("integer_pow", value, {
+        [I8, I16, I32, I64, U8, U16, U32, U64] => |element| element.wrapping_pow(integer_exponent),
+        [F32, F64] => |element| element.powi(exponent),
+    })
 }
 
 #[cfg(test)]
@@ -167,6 +137,7 @@ mod tests {
     use super::*;
     use crate::dtype::assert_value_eq;
     use ndarray::array;
+    use pyo3::exceptions::PyTypeError;
 
     /// The `integer_pow` operation raises each int32 element to the exponent.
     #[test]
