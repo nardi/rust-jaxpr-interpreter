@@ -285,7 +285,6 @@ pub fn broadcast_zip<A, B, C>(
 where
     A: Copy,
     B: Copy,
-    C: Default + Clone,
 {
     if let Some(result) = crate::simd::zip_elements(left, right, &combine) {
         return Ok(result);
