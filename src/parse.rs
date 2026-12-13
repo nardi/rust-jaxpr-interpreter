@@ -14,36 +14,46 @@ use pyo3::{
     types::PyDict,
 };
 
-use crate::dtype::{DType, DynValue};
+use crate::dtype::{DType, DynValue, with_dtypes};
 use crate::jaxpr::{
     AbstractValue, Atom, ClosedJaxpr, Equation, InputVariable, Jaxpr, VariableIndex,
 };
 use crate::primitives::parse_primitive;
 
-/// A NumPy array of one of the supported dtypes, read without a copy.
-///
-/// Each variant contains a `PyArrayLikeDyn` whose element type is the dtype of the NumPy array.
-#[derive(Debug)]
-pub enum PyDynArray<'py> {
-    Bool(PyArrayLikeDyn<'py, bool>),
-    I32(PyArrayLikeDyn<'py, i32>),
-    I64(PyArrayLikeDyn<'py, i64>),
-    F32(PyArrayLikeDyn<'py, f32>),
-    F64(PyArrayLikeDyn<'py, f64>),
+/// Define `PyDynArray`, with one variant for each dtype in `with_dtypes`.
+macro_rules! define_py_dyn_array {
+    ($($variant:ident: $element:ty, $name:literal, $kind:literal, $size:literal;)*) => {
+        /// A NumPy array of one of the supported dtypes, read without a copy.
+        ///
+        /// Each variant contains a `PyArrayLikeDyn` whose element type is the dtype of the NumPy
+        /// array.
+        #[derive(Debug)]
+        pub enum PyDynArray<'py> {
+            $($variant(PyArrayLikeDyn<'py, $element>),)*
+        }
+
+        impl PyDynArray<'_> {
+            /// Create a dtype-generic view of the NumPy array, without a copy.
+            pub fn as_view(&self) -> DynValue<'_> {
+                match self {
+                    $(PyDynArray::$variant(array) => DynValue::$variant(array.as_array().into()),)*
+                }
+            }
+
+            /// Read a NumPy array of the dtype `dtype` as the matching variant.
+            fn extract_with_dtype<'py>(
+                array_object: &Bound<'py, PyAny>,
+                dtype: DType,
+            ) -> PyResult<PyDynArray<'py>> {
+                match dtype {
+                    $(DType::$variant => Ok(PyDynArray::$variant(array_object.extract()?)),)*
+                }
+            }
+        }
+    };
 }
 
-impl PyDynArray<'_> {
-    /// Create a dtype-generic view of the NumPy array, without a copy.
-    pub fn as_view(&self) -> DynValue<'_> {
-        match self {
-            PyDynArray::Bool(array) => DynValue::Bool(array.as_array().into()),
-            PyDynArray::I32(array) => DynValue::I32(array.as_array().into()),
-            PyDynArray::I64(array) => DynValue::I64(array.as_array().into()),
-            PyDynArray::F32(array) => DynValue::F32(array.as_array().into()),
-            PyDynArray::F64(array) => DynValue::F64(array.as_array().into()),
-        }
-    }
-}
+with_dtypes!(define_py_dyn_array);
 
 impl<'a, 'py> FromPyObject<'a, 'py> for PyDynArray<'py> {
     type Error = PyErr;
@@ -68,13 +78,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyDynArray<'py> {
 
         // The variant follows from the dtype of the array.
         let dtype: DType = array_object.getattr("dtype")?.extract()?;
-        match dtype {
-            DType::Bool => Ok(PyDynArray::Bool(array_object.extract()?)),
-            DType::I32 => Ok(PyDynArray::I32(array_object.extract()?)),
-            DType::I64 => Ok(PyDynArray::I64(array_object.extract()?)),
-            DType::F32 => Ok(PyDynArray::F32(array_object.extract()?)),
-            DType::F64 => Ok(PyDynArray::F64(array_object.extract()?)),
-        }
+        PyDynArray::extract_with_dtype(&array_object, dtype)
     }
 }
 

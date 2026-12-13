@@ -6,6 +6,7 @@
 //! rule to another Jaxpr, or compiles the primitive with XLA. If both fail, the parser raises
 //! `NotImplementedError` before any evaluation.
 
+mod arithmetic;
 mod binary;
 mod control_flow;
 mod conversion;

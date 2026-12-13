@@ -4,6 +4,8 @@
 //! selects the output dtype. The other parameters, `weak_type` and `sharding`, do not change the
 //! values of the result and are ignored.
 
+use ndarray::{CowArray, IxDyn};
+use num_traits::AsPrimitive;
 use pyo3::{PyResult, prelude::*, types::PyDict};
 
 use crate::dtype::{DType, DynValue};
@@ -16,18 +18,61 @@ pub struct ConvertElementType {
     pub new_dtype: DType,
 }
 
-/// Cast a numeric array to the target dtype. `zero` is the zero value of the source type, so that
-/// a cast to boolean can compare each element with it.
-macro_rules! convert_from_numeric {
-    ($array:expr, $target:expr, $zero:expr) => {
-        match $target {
-            DType::Bool => DynValue::Bool($array.mapv(|element| element != $zero).into()),
-            DType::I32 => DynValue::I32($array.mapv(|element| element as i32).into()),
-            DType::I64 => DynValue::I64($array.mapv(|element| element as i64).into()),
-            DType::F32 => DynValue::F32($array.mapv(|element| element as f32).into()),
-            DType::F64 => DynValue::F64($array.mapv(|element| element as f64).into()),
-        }
-    };
+/// A numeric element type that can be cast to each numeric dtype with the Rust `as` operator.
+///
+/// The `as` casts have the same results as the XLA conversions. An integer cast to a narrower
+/// integer type wraps around. A float cast to an integer type rounds toward zero, saturates at the
+/// bounds of the type and maps NaN to 0.
+trait NumericCast:
+    Copy
+    + PartialEq
+    + num_traits::Zero
+    + AsPrimitive<i8>
+    + AsPrimitive<i16>
+    + AsPrimitive<i32>
+    + AsPrimitive<i64>
+    + AsPrimitive<u8>
+    + AsPrimitive<u16>
+    + AsPrimitive<u32>
+    + AsPrimitive<u64>
+    + AsPrimitive<f32>
+    + AsPrimitive<f64>
+{
+}
+
+impl<T> NumericCast for T where
+    T: Copy
+        + PartialEq
+        + num_traits::Zero
+        + AsPrimitive<i8>
+        + AsPrimitive<i16>
+        + AsPrimitive<i32>
+        + AsPrimitive<i64>
+        + AsPrimitive<u8>
+        + AsPrimitive<u16>
+        + AsPrimitive<u32>
+        + AsPrimitive<u64>
+        + AsPrimitive<f32>
+        + AsPrimitive<f64>
+{
+}
+
+/// Cast each element of a numeric array to the target dtype. A cast to boolean compares each
+/// element with zero.
+fn convert_numeric<'r, T: NumericCast>(array: &CowArray<T, IxDyn>, target: DType) -> DynValue<'r> {
+    match target {
+        DType::Bool => DynValue::Bool(array.mapv(|element| element != T::zero()).into()),
+        DType::I8 => DynValue::I8(array.mapv(AsPrimitive::as_).into()),
+        DType::I16 => DynValue::I16(array.mapv(AsPrimitive::as_).into()),
+        DType::I32 => DynValue::I32(array.mapv(AsPrimitive::as_).into()),
+        DType::I64 => DynValue::I64(array.mapv(AsPrimitive::as_).into()),
+        DType::U8 => DynValue::U8(array.mapv(AsPrimitive::as_).into()),
+        DType::U16 => DynValue::U16(array.mapv(AsPrimitive::as_).into()),
+        DType::U32 => DynValue::U32(array.mapv(AsPrimitive::as_).into()),
+        DType::U64 => DynValue::U64(array.mapv(AsPrimitive::as_).into()),
+        DType::F32 => DynValue::F32(array.mapv(AsPrimitive::as_).into()),
+        DType::F64 => DynValue::F64(array.mapv(AsPrimitive::as_).into()),
+    }
 }
 
 impl ConvertElementType {
@@ -42,19 +87,22 @@ impl ConvertElementType {
     pub fn evaluate<'r>(self, value: &DynValue) -> DynValue<'r> {
         let target = self.new_dtype;
         match value {
-            // Rust cannot cast a boolean to a float directly, so the value is cast to an
-            // integer first. A boolean becomes 0 or 1.
-            DynValue::Bool(array) => match target {
-                DType::Bool => DynValue::Bool(array.to_owned().into()),
-                DType::I32 => DynValue::I32(array.mapv(|element| element as i32).into()),
-                DType::I64 => DynValue::I64(array.mapv(|element| element as i64).into()),
-                DType::F32 => DynValue::F32(array.mapv(|element| element as i32 as f32).into()),
-                DType::F64 => DynValue::F64(array.mapv(|element| element as i32 as f64).into()),
-            },
-            DynValue::I32(array) => convert_from_numeric!(array, target, 0i32),
-            DynValue::I64(array) => convert_from_numeric!(array, target, 0i64),
-            DynValue::F32(array) => convert_from_numeric!(array, target, 0.0f32),
-            DynValue::F64(array) => convert_from_numeric!(array, target, 0.0f64),
+            DynValue::Bool(array) if target == DType::Bool => {
+                DynValue::Bool(array.to_owned().into())
+            }
+            // Rust cannot cast a boolean to a float directly, so the value is cast to `u8` first. A
+            // boolean becomes 0 or 1.
+            DynValue::Bool(array) => convert_numeric(&array.mapv(u8::from).into(), target),
+            DynValue::I8(array) => convert_numeric(array, target),
+            DynValue::I16(array) => convert_numeric(array, target),
+            DynValue::I32(array) => convert_numeric(array, target),
+            DynValue::I64(array) => convert_numeric(array, target),
+            DynValue::U8(array) => convert_numeric(array, target),
+            DynValue::U16(array) => convert_numeric(array, target),
+            DynValue::U32(array) => convert_numeric(array, target),
+            DynValue::U64(array) => convert_numeric(array, target),
+            DynValue::F32(array) => convert_numeric(array, target),
+            DynValue::F64(array) => convert_numeric(array, target),
         }
     }
 }
