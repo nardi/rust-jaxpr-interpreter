@@ -146,6 +146,12 @@ arrays.
 - Other dtypes, such as `float16`, `bfloat16` and complex numbers, are not supported.
 - For `float32` inputs, `lgamma` and `digamma` can differ from the XLA results by up to
   1e-6 near their zeros. The oxijax results are closer to the exact values.
+- The `exp`, `exp2`, `expm1`, `log`, `log1p`, `tanh`, `logistic`, `sin`, `cos` and
+  `tan` primitives on `float32` and `float64` use vector kernels. The tests check that
+  their results differ from the C library by at most 6 units in the last place. For
+  `sin`, `cos` and `tan`, arguments with a magnitude above 8192 (`float32`) or 1048576
+  (`float64`) use the C library. The kernels use the widest vector instruction set
+  that the CPU supports, selected at run time.
 - Programs that use other primitives do not run. For example,
   [Optimistix](https://github.com/patrick-kidger/optimistix) needs linear algebra and
   indexing primitives, and primitives that Equinox defines.

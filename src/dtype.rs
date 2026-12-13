@@ -281,7 +281,11 @@ pub fn broadcast_zip<A, B, C>(
 where
     A: Copy,
     B: Copy,
+    C: Default + Clone,
 {
+    if let Some(result) = crate::simd::zip_elements(lhs, rhs, &combine) {
+        return Ok(result);
+    }
     let shape = broadcast_shapes(primitive_name, lhs.shape(), rhs.shape())?;
     // Both broadcasts succeed because `shape` is compatible with both operands.
     let lhs_view = lhs
@@ -305,7 +309,33 @@ macro_rules! dispatch_elementwise_unary {
     ) => {
         match $value {
             $($($crate::dtype::DynValue::$variant(array) => Ok($crate::dtype::DynValue::$variant(
-                array.mapv(|$element| $body).into(),
+                $crate::simd::map_elements(array, |$element| $body).into(),
+            )),)+)+
+            #[allow(unreachable_patterns)]
+            other => Err($crate::dtype::unsupported_dtype_error($primitive_name, other)),
+        }
+    };
+}
+
+/// Apply a vectorizable expression to each element of a value of a floating-point dtype, and
+/// apply a slow scalar expression to the elements for which a condition holds.
+///
+/// Each arm has the form `[variants] => |element| fast, if condition, else slow`. See
+/// `crate::simd::map_elements_with_fallback`.
+macro_rules! dispatch_elementwise_unary_with_fallback {
+    (
+        $primitive_name:expr, $value:expr,
+        { $([$($variant:ident),+ $(,)?] =>
+            |$element:ident| $fast:expr, if $condition:expr, else $slow:expr),+ $(,)? }
+    ) => {
+        match $value {
+            $($($crate::dtype::DynValue::$variant(array) => Ok($crate::dtype::DynValue::$variant(
+                $crate::simd::map_elements_with_fallback(
+                    array,
+                    |$element| $fast,
+                    |$element| $condition,
+                    |$element| $slow,
+                ).into(),
             )),)+)+
             #[allow(unreachable_patterns)]
             other => Err($crate::dtype::unsupported_dtype_error($primitive_name, other)),
@@ -322,7 +352,7 @@ macro_rules! dispatch_elementwise_unary_into {
     ) => {
         match $value {
             $($($crate::dtype::DynValue::$variant(array) => Ok($crate::dtype::DynValue::$output(
-                array.mapv(|$element| $body).into(),
+                $crate::simd::map_elements(array, |$element| $body).into(),
             )),)+)+
             #[allow(unreachable_patterns)]
             other => Err($crate::dtype::unsupported_dtype_error($primitive_name, other)),
@@ -431,6 +461,7 @@ pub(crate) use dispatch_elementwise_binary;
 pub(crate) use dispatch_elementwise_binary_into;
 pub(crate) use dispatch_elementwise_unary;
 pub(crate) use dispatch_elementwise_unary_into;
+pub(crate) use dispatch_elementwise_unary_with_fallback;
 
 /// Assert that a `DynValue` has the dtype named by `$variant` and that its array equals `$expected`.
 /// The dtype assertion runs first, so the `if let` always matches when it is reached.
