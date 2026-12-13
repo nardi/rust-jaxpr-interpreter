@@ -141,14 +141,13 @@ impl<'a, 'py> FromPyObject<'a, 'py> for DType {
         };
         // The kind is a single character code, for example b'u' for unsigned integers. Together
         // with the item size in bytes it identifies each supported dtype.
-        DType::from_kind_and_size(descriptor.kind(), descriptor.itemsize()).ok_or_else(|| {
-            match descriptor.str() {
-                Ok(name) => PyTypeError::new_err(format!(
-                    "Dtype `{name}` is not supported by the interpreter."
-                )),
-                Err(error) => error,
-            }
-        })
+        match DType::from_kind_and_size(descriptor.kind(), descriptor.itemsize()) {
+            Some(dtype) => Ok(dtype),
+            None => Err(PyTypeError::new_err(format!(
+                "Dtype `{}` is not supported by the interpreter.",
+                descriptor.str()?
+            ))),
+        }
     }
 }
 
@@ -573,6 +572,36 @@ mod tests {
     fn as_scalar_index_reads_int64_scalar() {
         let value = DynValue::I64(arr0(7).into_dyn().into());
         assert_eq!(value.as_scalar_index().unwrap(), 7);
+    }
+
+    /// The `as_scalar_index` method reads the element of each integer dtype.
+    #[test]
+    fn as_scalar_index_reads_each_integer_dtype() {
+        let values = [
+            DynValue::I8(arr0(-3).into_dyn().into()),
+            DynValue::I16(arr0(-3).into_dyn().into()),
+            DynValue::I32(arr0(-3).into_dyn().into()),
+            DynValue::U8(arr0(3).into_dyn().into()),
+            DynValue::U16(arr0(3).into_dyn().into()),
+            DynValue::U32(arr0(3).into_dyn().into()),
+            DynValue::U64(arr0(3).into_dyn().into()),
+        ];
+        let indices: Vec<i64> = values
+            .iter()
+            .map(|value| value.as_scalar_index().unwrap())
+            .collect();
+        assert_eq!(indices, [-3, -3, -3, 3, 3, 3, 3]);
+    }
+
+    /// The `as_scalar_index` method raises a `ValueError` for a `uint64` above the largest `int64`.
+    #[test]
+    fn as_scalar_index_rejects_large_uint64() {
+        Python::initialize();
+        Python::attach(|py| {
+            let value = DynValue::U64(arr0(u64::MAX).into_dyn().into());
+            let error = value.as_scalar_index().unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
     }
 
     /// The `as_scalar_index` method raises a `TypeError` for a floating point value.
