@@ -10,7 +10,11 @@ cd "$(dirname "$0")/.."
 
 source <(cargo llvm-cov show-env --sh)
 cargo llvm-cov clean --workspace
-cargo test
+# The Rust unit tests embed the interpreter that `.venv` is based on. `PYTHONPATH` makes
+# the NumPy package in `.venv` importable in that interpreter.
+export PYO3_PYTHON="$PWD/.venv/bin/python"
+PYTHONPATH="$(uv run --no-sync python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
+    cargo test
 uv run --no-sync maturin develop --uv
 uv run --no-sync coverage run --source=oxijax -m pytest -q -p no:cacheprovider
 uv run --no-sync coverage report --show-missing --fail-under=100

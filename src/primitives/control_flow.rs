@@ -129,3 +129,132 @@ impl Cond {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dtype::DType;
+    use crate::dtype::assert_value_eq;
+    use crate::jaxpr::{AbstractValue, Atom, InputVariable, Jaxpr};
+    use ndarray::arr0;
+    use pyo3::types::PyList;
+
+    /// Create a closed Jaxpr that has no variables, equations or outputs.
+    fn empty_closed_jaxpr() -> ClosedJaxpr {
+        ClosedJaxpr {
+            jaxpr: Jaxpr {
+                constant_variables: Box::new([]),
+                argument_variables: Box::new([]),
+                outputs: Box::new([]),
+                equations: Box::new([]),
+                variable_count: 0,
+            },
+            constants: Box::new([]),
+        }
+    }
+
+    /// Create a closed Jaxpr that takes no arguments and returns the boolean constant `value`.
+    fn constant_boolean_jaxpr(value: bool) -> ClosedJaxpr {
+        let mut closed_jaxpr = empty_closed_jaxpr();
+        closed_jaxpr.jaxpr.outputs =
+            Box::new([Atom::Literal(DynValue::Bool(arr0(value).into_dyn().into()))]);
+        closed_jaxpr
+    }
+
+    /// Create a closed Jaxpr that expects one float32 argument, so that it fails when called
+    /// without arguments.
+    fn one_argument_jaxpr() -> ClosedJaxpr {
+        let mut closed_jaxpr = empty_closed_jaxpr();
+        closed_jaxpr.jaxpr.argument_variables = Box::new([InputVariable {
+            index: 0,
+            abstract_value: AbstractValue {
+                shape: Box::new([]),
+                dtype: DType::F32,
+            },
+        }]);
+        closed_jaxpr.jaxpr.variable_count = 1;
+        closed_jaxpr
+    }
+
+    /// Create a closed Jaxpr that takes one float32 argument and returns the boolean constant
+    /// `value`.
+    fn constant_boolean_jaxpr_with_argument(value: bool) -> ClosedJaxpr {
+        let mut closed_jaxpr = one_argument_jaxpr();
+        closed_jaxpr.jaxpr.outputs = constant_boolean_jaxpr(value).jaxpr.outputs;
+        closed_jaxpr
+    }
+
+    /// The `while` primitive returns the initial carry when the condition is false at the start.
+    #[test]
+    fn while_returns_initial_carry_when_condition_is_false() {
+        let while_loop = While {
+            condition_constant_count: 0,
+            condition: constant_boolean_jaxpr_with_argument(false),
+            body_constant_count: 0,
+            body: empty_closed_jaxpr(),
+        };
+        let inputs = [DynValue::F32(arr0(1.0).into_dyn().into())];
+        let outputs = while_loop.evaluate(&inputs).unwrap();
+        assert_value_eq!(outputs[0], F32, arr0(1.0f32).into_dyn());
+    }
+
+    /// The `while` primitive raises a `ValueError` for fewer inputs than its constant count.
+    #[test]
+    fn while_rejects_fewer_inputs_than_constants() {
+        Python::initialize();
+        Python::attach(|py| {
+            let while_loop = While {
+                condition_constant_count: 1,
+                condition: empty_closed_jaxpr(),
+                body_constant_count: 0,
+                body: empty_closed_jaxpr(),
+            };
+            let error = while_loop.evaluate(&[]).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+
+    /// The `while` primitive returns the error of the condition Jaxpr when the condition fails.
+    #[test]
+    fn while_propagates_condition_error() {
+        Python::initialize();
+        Python::attach(|py| {
+            let while_loop = While {
+                condition_constant_count: 0,
+                condition: one_argument_jaxpr(),
+                body_constant_count: 0,
+                body: empty_closed_jaxpr(),
+            };
+            let error = while_loop.evaluate(&[]).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+
+    /// The `while` primitive returns the error of the body Jaxpr when the body fails.
+    #[test]
+    fn while_propagates_body_error() {
+        Python::initialize();
+        Python::attach(|py| {
+            let while_loop = While {
+                condition_constant_count: 0,
+                condition: constant_boolean_jaxpr(true),
+                body_constant_count: 0,
+                body: one_argument_jaxpr(),
+            };
+            let error = while_loop.evaluate(&[]).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+
+    /// The `cond` primitive raises a `ValueError` when the `branches` parameter is empty.
+    #[test]
+    fn cond_parse_rejects_empty_branch_list() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            parameters.set_item("branches", PyList::empty(py)).unwrap();
+            let error = Cond::parse(&parameters).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+}

@@ -77,3 +77,58 @@ where
     })?;
     Ok(broadcasted.to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dtype::assert_value_eq;
+    use ndarray::array;
+
+    /// The `broadcast_in_dim` primitive repeats a vector along a new leading axis.
+    #[test]
+    fn broadcast_in_dim_repeats_vector_along_new_axis() {
+        let broadcast = BroadcastInDim {
+            shape: Box::new([2, 3]),
+            broadcast_dimensions: Box::new([1]),
+        };
+        let value = DynValue::F32(array![1.0, 2.0, 3.0].into_dyn().into());
+        let result = broadcast.evaluate(&value).unwrap();
+        assert_value_eq!(
+            result,
+            F32,
+            array![[1.0f32, 2.0, 3.0], [1.0, 2.0, 3.0]].into_dyn()
+        );
+    }
+
+    /// The `broadcast_in_dim` primitive raises a `ValueError` for an input that does not
+    /// broadcast to the result shape.
+    #[test]
+    fn broadcast_in_dim_rejects_non_broadcastable_input() {
+        Python::initialize();
+        Python::attach(|py| {
+            let broadcast = BroadcastInDim {
+                shape: Box::new([3]),
+                broadcast_dimensions: Box::new([0]),
+            };
+            let value = DynValue::F32(array![1.0, 2.0].into_dyn().into());
+            let error = broadcast.evaluate(&value).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+
+    /// The `broadcast_in_dim` primitive raises a `ValueError` when two input axes map to the same
+    /// output axis.
+    #[test]
+    fn broadcast_in_dim_rejects_repeated_broadcast_dimensions() {
+        Python::initialize();
+        Python::attach(|py| {
+            let broadcast = BroadcastInDim {
+                shape: Box::new([3, 4]),
+                broadcast_dimensions: Box::new([0, 0]),
+            };
+            let value = DynValue::F32(array![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]].into_dyn().into());
+            let error = broadcast.evaluate(&value).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+}
