@@ -10,10 +10,10 @@ each Jaxpr that `jax.make_jaxpr` creates.
 
 oxijax runs a JAX function on the CPU without XLA compilation, which has limits and is
 not transparent. On small arrays, oxijax is faster than the op-by-op evaluation in JAX.
-On large arrays, an operation such as `sin` or `exp` takes more time than in NumPy,
-because NumPy uses SIMD instructions for these functions. Use oxijax if you need the
-transformations in JAX, such as automatic differentiation, and the compilation takes too
-much time.
+On large arrays, an operation without a vector kernel, such as `arctan` or `cosh`, takes
+more time than in NumPy, because NumPy uses SIMD instructions for it. Use oxijax if you
+need the transformations in JAX, such as automatic differentiation, and the compilation
+takes too much time.
 
 The project started as an exercise in Rust and in the interface between Rust and Python.
 The [roadmap](#roadmap) lists the primitives that oxijax supports and the limits.
@@ -145,6 +145,12 @@ arrays.
 - Other dtypes, such as `float16`, `bfloat16` and complex numbers, are not supported.
 - For `float32` inputs, `lgamma` and `digamma` can differ from the XLA results by up to
   1e-6 near their zeros. The oxijax results are closer to the exact values.
+- The `exp`, `exp2`, `expm1`, `log`, `log1p`, `tanh`, `logistic`, `sin`, `cos` and
+  `tan` primitives on `float32` and `float64` use vector kernels. The tests check that
+  their results differ from the C library by at most 6 units in the last place. For
+  `sin`, `cos` and `tan`, arguments with a magnitude above 8192 (`float32`) or 1048576
+  (`float64`) use the C library. The kernels use the widest vector instruction set
+  that the CPU supports, selected at run time.
 - A program that contains another primitive raises `NotImplementedError`. For example,
   [Optimistix](https://github.com/patrick-kidger/optimistix) needs linear algebra and
   indexing primitives, and primitives that Equinox defines.
