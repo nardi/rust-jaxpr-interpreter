@@ -142,3 +142,82 @@ fn evaluate_max<'r>(left: &DynValue, right: &DynValue) -> PyResult<DynValue<'r>>
         ))),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Tests for the elementwise primitives with two operands.
+
+    use super::*;
+    use crate::dtype::assert_value_eq;
+    use ndarray::array;
+    use pyo3::Python;
+
+    /// The `max` operation returns the larger of each pair of `int64` elements.
+    #[test]
+    fn max_returns_larger_int64_elements() {
+        let left = DynValue::I64(array![1, 5, -3].into_dyn().into());
+        let right = DynValue::I64(array![4, 2, -7].into_dyn().into());
+        let result = BinaryOperation::Max.evaluate(&left, &right).unwrap();
+        assert_value_eq!(result, I64, array![4, 5, -3].into_dyn());
+    }
+
+    /// The `max` operation returns NaN for a `float64` pair that contains NaN.
+    #[test]
+    fn max_propagates_nan_for_float64() {
+        let left = DynValue::F64(array![1.0, f64::NAN].into_dyn().into());
+        let right = DynValue::F64(array![2.0, 3.0].into_dyn().into());
+        let result = BinaryOperation::Max.evaluate(&left, &right).unwrap();
+        assert!(matches!(
+            &result,
+            DynValue::F64(array)
+                if array.iter().next() == Some(&2.0)
+                    && array.iter().map(|element| element.is_nan()).eq([false, true])
+        ));
+    }
+
+    /// The operations `Lt`, `Eq`, `And` and `Or` support 64-bit operands, and the comparisons also
+    /// support boolean operands.
+    #[test]
+    fn comparisons_and_bitwise_operations_support_64_bit_operands() {
+        let evaluate = |operation: BinaryOperation, left: &DynValue, right: &DynValue| {
+            operation.evaluate(left, right).unwrap()
+        };
+        for (left, right) in [
+            (
+                DynValue::I64(array![1, 2].into_dyn().into()),
+                DynValue::I64(array![2, 2].into_dyn().into()),
+            ),
+            (
+                DynValue::F64(array![1.0, 2.0].into_dyn().into()),
+                DynValue::F64(array![2.0, 2.0].into_dyn().into()),
+            ),
+            (
+                DynValue::Bool(array![false, true].into_dyn().into()),
+                DynValue::Bool(array![true, true].into_dyn().into()),
+            ),
+        ] {
+            let is_less = evaluate(BinaryOperation::Lt, &left, &right);
+            assert_value_eq!(is_less, Bool, array![true, false].into_dyn());
+            let is_equal = evaluate(BinaryOperation::Eq, &left, &right);
+            assert_value_eq!(is_equal, Bool, array![false, true].into_dyn());
+        }
+        let left = DynValue::I64(array![6, 1].into_dyn().into());
+        let right = DynValue::I64(array![3, 4].into_dyn().into());
+        let conjunction = evaluate(BinaryOperation::And, &left, &right);
+        assert_value_eq!(conjunction, I64, array![2, 0].into_dyn());
+        let disjunction = evaluate(BinaryOperation::Or, &left, &right);
+        assert_value_eq!(disjunction, I64, array![7, 5].into_dyn());
+    }
+
+    /// The `max` operation raises a `TypeError` for boolean operands.
+    #[test]
+    fn max_rejects_boolean_operands() {
+        Python::initialize();
+        Python::attach(|py| {
+            let left = DynValue::Bool(array![true].into_dyn().into());
+            let right = DynValue::Bool(array![false].into_dyn().into());
+            let error = BinaryOperation::Max.evaluate(&left, &right).unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+        });
+    }
+}

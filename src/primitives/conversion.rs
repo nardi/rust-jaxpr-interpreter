@@ -58,3 +58,69 @@ impl ConvertElementType {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Tests for the `convert_element_type` and `bitcast_convert_type` primitives.
+
+    use super::*;
+    use crate::dtype::assert_value_eq;
+    use ndarray::array;
+
+    /// The `convert_element_type` primitive keeps the values of a boolean array for a boolean
+    /// target.
+    #[test]
+    fn convert_element_type_keeps_boolean_values() {
+        let conversion = ConvertElementType {
+            new_dtype: DType::Bool,
+        };
+        let value = DynValue::Bool(array![true, false].into_dyn().into());
+        let result = conversion.evaluate(&value);
+        assert_value_eq!(result, Bool, array![true, false].into_dyn());
+    }
+
+    /// The `convert_element_type` primitive casts a boolean array to `int64` as zero and one.
+    #[test]
+    fn convert_element_type_casts_boolean_to_int64() {
+        let conversion = ConvertElementType {
+            new_dtype: DType::I64,
+        };
+        let value = DynValue::Bool(array![true, false].into_dyn().into());
+        let result = conversion.evaluate(&value);
+        assert_value_eq!(result, I64, array![1i64, 0].into_dyn());
+    }
+
+    /// The `convert_element_type` primitive casts a boolean array to `float64` as zero and one.
+    #[test]
+    fn convert_element_type_casts_boolean_to_float64() {
+        let conversion = ConvertElementType {
+            new_dtype: DType::F64,
+        };
+        let value = DynValue::Bool(array![true, false].into_dyn().into());
+        let result = conversion.evaluate(&value);
+        assert_value_eq!(result, F64, array![1.0f64, 0.0].into_dyn());
+    }
+
+    /// The `convert_element_type` primitive casts an `int64` array to `float32`.
+    #[test]
+    fn convert_element_type_casts_int64_to_float32() {
+        let conversion = ConvertElementType {
+            new_dtype: DType::F32,
+        };
+        let value = DynValue::I64(array![3, -2].into_dyn().into());
+        let result = conversion.evaluate(&value);
+        assert_value_eq!(result, F32, array![3.0f32, -2.0].into_dyn());
+    }
+
+    /// The `convert_element_type` primitive casts a `float64` array to boolean, where zero is
+    /// false.
+    #[test]
+    fn convert_element_type_casts_float64_to_boolean() {
+        let conversion = ConvertElementType {
+            new_dtype: DType::Bool,
+        };
+        let value = DynValue::F64(array![0.0, 2.5].into_dyn().into());
+        let result = conversion.evaluate(&value);
+        assert_value_eq!(result, Bool, array![false, true].into_dyn());
+    }
+}

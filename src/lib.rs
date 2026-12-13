@@ -79,21 +79,4 @@ mod _native {
             evaluate_to_list(py, &self.closed_jaxpr, &arguments)
         }
     }
-
-    /// Evaluate a JAX `Jaxpr` with the signature of `jax.core.eval_jaxpr`.
-    #[pyfunction]
-    #[pyo3(signature = (jaxpr, consts, *args))]
-    fn eval_jaxpr<'py>(
-        py: Python<'py>,
-        jaxpr: &Bound<'py, PyAny>,
-        consts: &Bound<'py, PyAny>,
-        args: Vec<PyDynArray<'py>>,
-    ) -> PyResult<Bound<'py, PyList>> {
-        let closed_jaxpr = ClosedJaxpr {
-            jaxpr: parse_jaxpr(jaxpr)?,
-            constants: parse_constants(consts)?,
-        };
-        print_jaxpr_if_requested(&closed_jaxpr);
-        evaluate_to_list(py, &closed_jaxpr, &args)
-    }
 }

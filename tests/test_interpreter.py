@@ -73,6 +73,18 @@ class TestPreparedJaxpr:
         np.testing.assert_allclose(prepared_jaxpr.evaluate(x)[0], [2.0, 4.0, 6.0])
         np.testing.assert_allclose(prepared_jaxpr.evaluate(x + 1)[0], [4.0, 6.0, 8.0])
 
+    def test_debug_output(
+        self, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+    ) -> None:
+        """If `OXIJAX_PRINT_JAXPR` is set, the parsed Jaxpr is printed at the first evaluation.
+
+        The output shows the Rust representation, which helps to find a parse error.
+        """
+        monkeypatch.setenv("OXIJAX_PRINT_JAXPR", "1")
+        x = np.ones(2, dtype=np.float32)
+        PreparedJaxpr(jax.make_jaxpr(lambda x: x * 2.0)(x)).evaluate(x)
+        assert "ClosedJaxpr" in capfd.readouterr().out
+
     def test_reference_evaluation(self) -> None:
         """With `config.reference_evaluation`, JAX evaluates the Jaxpr.
 

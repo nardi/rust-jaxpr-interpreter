@@ -93,3 +93,108 @@ where
             },
         ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dtype::assert_value_eq;
+    use ndarray::array;
+    use pyo3::Python;
+
+    /// The `select_n` primitive chooses `int64` elements from the case that the predicate names.
+    #[test]
+    fn select_n_selects_between_int64_cases() {
+        let inputs = [
+            DynValue::Bool(array![true, false].into_dyn().into()),
+            DynValue::I64(array![10, 20].into_dyn().into()),
+            DynValue::I64(array![1, 2].into_dyn().into()),
+        ];
+        let result = SelectN.evaluate(&inputs).unwrap();
+        assert_value_eq!(result, I64, array![1, 20].into_dyn());
+    }
+
+    /// The `select_n` primitive chooses boolean elements from the case that the predicate names.
+    #[test]
+    fn select_n_selects_between_boolean_cases() {
+        let inputs = [
+            DynValue::Bool(array![false, true].into_dyn().into()),
+            DynValue::Bool(array![true, false].into_dyn().into()),
+            DynValue::Bool(array![false, true].into_dyn().into()),
+        ];
+        let result = SelectN.evaluate(&inputs).unwrap();
+        assert_value_eq!(result, Bool, array![true, true].into_dyn());
+    }
+
+    /// The `select_n` primitive chooses `float64` elements from the case that the predicate names.
+    #[test]
+    fn select_n_selects_between_float64_cases() {
+        let inputs = [
+            DynValue::Bool(array![true, false].into_dyn().into()),
+            DynValue::F64(array![1.5, 2.5].into_dyn().into()),
+            DynValue::F64(array![3.5, 4.5].into_dyn().into()),
+        ];
+        let result = SelectN.evaluate(&inputs).unwrap();
+        assert_value_eq!(result, F64, array![3.5, 2.5].into_dyn());
+    }
+
+    /// The `select_n` primitive raises a `NotImplementedError` for three cases.
+    #[test]
+    fn select_n_rejects_three_cases() {
+        Python::initialize();
+        Python::attach(|py| {
+            let inputs = [
+                DynValue::Bool(array![true].into_dyn().into()),
+                DynValue::I64(array![1].into_dyn().into()),
+                DynValue::I64(array![2].into_dyn().into()),
+                DynValue::I64(array![3].into_dyn().into()),
+            ];
+            let error = SelectN.evaluate(&inputs).unwrap_err();
+            assert!(error.is_instance_of::<PyNotImplementedError>(py));
+        });
+    }
+
+    /// The `select_n` primitive raises a `NotImplementedError` for an integer predicate.
+    #[test]
+    fn select_n_rejects_integer_predicate() {
+        Python::initialize();
+        Python::attach(|py| {
+            let inputs = [
+                DynValue::I32(array![1].into_dyn().into()),
+                DynValue::I64(array![1].into_dyn().into()),
+                DynValue::I64(array![2].into_dyn().into()),
+            ];
+            let error = SelectN.evaluate(&inputs).unwrap_err();
+            assert!(error.is_instance_of::<PyNotImplementedError>(py));
+        });
+    }
+
+    /// The `select_n` primitive raises a `TypeError` for cases of different dtypes.
+    #[test]
+    fn select_n_rejects_mismatched_case_dtypes() {
+        Python::initialize();
+        Python::attach(|py| {
+            let inputs = [
+                DynValue::Bool(array![true].into_dyn().into()),
+                DynValue::F32(array![1.0].into_dyn().into()),
+                DynValue::I32(array![2].into_dyn().into()),
+            ];
+            let error = SelectN.evaluate(&inputs).unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+        });
+    }
+
+    /// The `select_n` primitive raises a `ValueError` when the operands have different shapes.
+    #[test]
+    fn select_n_rejects_mismatched_shapes() {
+        Python::initialize();
+        Python::attach(|py| {
+            let inputs = [
+                DynValue::Bool(array![true, false].into_dyn().into()),
+                DynValue::F32(array![1.0, 2.0, 3.0].into_dyn().into()),
+                DynValue::F32(array![4.0, 5.0, 6.0].into_dyn().into()),
+            ];
+            let error = SelectN.evaluate(&inputs).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+}

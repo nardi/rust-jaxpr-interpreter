@@ -161,3 +161,82 @@ fn create_unsupported_dtype_error(primitive_name: &str, value: &DynValue) -> PyE
         value.dtype().name()
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dtype::assert_value_eq;
+    use ndarray::array;
+
+    /// The `integer_pow` operation raises each `int32` element to the exponent.
+    #[test]
+    fn integer_pow_raises_int32_elements() {
+        let operation = UnaryOperation::IntegerPow { exponent: 2 };
+        let value = DynValue::I32(array![2, -3].into_dyn().into());
+        let result = operation.evaluate(&value).unwrap();
+        assert_value_eq!(result, I32, array![4, 9].into_dyn());
+    }
+
+    /// The `integer_pow` operation raises a `ValueError` for a negative exponent on integers.
+    #[test]
+    fn integer_pow_rejects_negative_exponent_for_integers() {
+        Python::initialize();
+        Python::attach(|py| {
+            let operation = UnaryOperation::IntegerPow { exponent: -1 };
+            let value = DynValue::I32(array![2].into_dyn().into());
+            let error = operation.evaluate(&value).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+            assert!(error.to_string().contains("negative exponent -1"));
+        });
+    }
+
+    /// The `integer_pow` operation raises a `TypeError` for a boolean array.
+    #[test]
+    fn integer_pow_rejects_boolean_operand() {
+        Python::initialize();
+        Python::attach(|py| {
+            let operation = UnaryOperation::IntegerPow { exponent: 2 };
+            let value = DynValue::Bool(array![true].into_dyn().into());
+            let error = operation.evaluate(&value).unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+        });
+    }
+
+    /// The `not` operation inverts the bits of each `int64` element.
+    #[test]
+    fn not_inverts_int64_bits() {
+        let value = DynValue::I64(array![0, 5].into_dyn().into());
+        let result = UnaryOperation::Not.evaluate(&value).unwrap();
+        assert_value_eq!(result, I64, array![-1, -6].into_dyn());
+    }
+
+    /// The `not` operation raises a `TypeError` for a `float32` array.
+    #[test]
+    fn not_rejects_float32_operand() {
+        Python::initialize();
+        Python::attach(|py| {
+            let value = DynValue::F32(array![1.0].into_dyn().into());
+            let error = UnaryOperation::Not.evaluate(&value).unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+        });
+    }
+
+    /// The `is_finite` operation returns false for an infinite `float64` element.
+    #[test]
+    fn is_finite_marks_infinite_float64() {
+        let value = DynValue::F64(array![1.0, f64::INFINITY].into_dyn().into());
+        let result = UnaryOperation::IsFinite.evaluate(&value).unwrap();
+        assert_value_eq!(result, Bool, array![true, false].into_dyn());
+    }
+
+    /// The `is_finite` operation raises a `TypeError` for an `int32` array.
+    #[test]
+    fn is_finite_rejects_int32_operand() {
+        Python::initialize();
+        Python::attach(|py| {
+            let value = DynValue::I32(array![1].into_dyn().into());
+            let error = UnaryOperation::IsFinite.evaluate(&value).unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+        });
+    }
+}

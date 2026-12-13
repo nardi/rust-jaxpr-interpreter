@@ -121,3 +121,96 @@ where
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    //! Tests for the reduction primitives.
+
+    use super::*;
+    use crate::dtype::assert_value_eq;
+    use ndarray::{arr0, array};
+
+    /// The `name` method returns the JAX primitive name of each reduction.
+    #[test]
+    fn reduction_name_returns_jax_names() {
+        let names = [
+            ReductionOperation::Sum,
+            ReductionOperation::Max,
+            ReductionOperation::And,
+        ]
+        .map(|operation| {
+            Reduction {
+                operation,
+                axes: Box::new([0]),
+            }
+            .name()
+        });
+        assert_eq!(names, ["reduce_sum", "reduce_max", "reduce_and"]);
+    }
+
+    /// The `reduce_sum` reduction adds the `int64` elements along an axis.
+    #[test]
+    fn reduce_sum_adds_int64_elements_along_axis() {
+        let reduction = Reduction {
+            operation: ReductionOperation::Sum,
+            axes: Box::new([0]),
+        };
+        let value = DynValue::I64(array![[1, 2], [3, 4]].into_dyn().into());
+        let result = reduction.evaluate(&value).unwrap();
+        assert_value_eq!(result, I64, array![4, 6].into_dyn());
+    }
+
+    /// The `reduce_sum` reduction adds all `float64` elements of a vector to a scalar.
+    #[test]
+    fn reduce_sum_adds_float64_elements() {
+        let reduction = Reduction {
+            operation: ReductionOperation::Sum,
+            axes: Box::new([0]),
+        };
+        let value = DynValue::F64(array![1.5, 2.5].into_dyn().into());
+        let result = reduction.evaluate(&value).unwrap();
+        assert_value_eq!(result, F64, arr0(4.0).into_dyn());
+    }
+
+    /// The `reduce_max` reduction takes the largest `int64` element along an axis.
+    #[test]
+    fn reduce_max_takes_largest_int64_element() {
+        let reduction = Reduction {
+            operation: ReductionOperation::Max,
+            axes: Box::new([1]),
+        };
+        let value = DynValue::I64(array![[1, 7], [3, 2]].into_dyn().into());
+        let result = reduction.evaluate(&value).unwrap();
+        assert_value_eq!(result, I64, array![7, 3].into_dyn());
+    }
+
+    /// The `reduce_max` reduction returns NaN when a reduced `float64` element is NaN.
+    #[test]
+    fn reduce_max_propagates_nan_for_float64() {
+        let reduction = Reduction {
+            operation: ReductionOperation::Max,
+            axes: Box::new([0]),
+        };
+        let value = DynValue::F64(array![1.0, f64::NAN, 2.0].into_dyn().into());
+        let result = reduction.evaluate(&value).unwrap();
+        assert!(matches!(
+            &result,
+            DynValue::F64(array) if array.iter().map(|element| element.is_nan()).eq([true])
+        ));
+    }
+
+    /// The `reduce_sum` reduction raises a `TypeError` for a boolean array.
+    #[test]
+    fn reduce_sum_rejects_boolean_array() {
+        Python::initialize();
+        Python::attach(|py| {
+            let reduction = Reduction {
+                operation: ReductionOperation::Sum,
+                axes: Box::new([0]),
+            };
+            let value = DynValue::Bool(array![true, false].into_dyn().into());
+            let error = reduction.evaluate(&value).unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+        });
+    }
+}
