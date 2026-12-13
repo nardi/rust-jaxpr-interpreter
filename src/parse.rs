@@ -232,3 +232,107 @@ impl VariableNumbering {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use pyo3::{ffi::c_str, types::PyModule};
+
+    use super::*;
+
+    /// Python code that creates objects with the attributes of the JAX Jaxpr types.
+    ///
+    /// The embedded Python interpreter in the tests has no JAX, so the tests use these objects
+    /// in place of real Jaxprs.
+    const FAKE_JAX_CODE: &std::ffi::CStr = c_str!(
+        r#"
+from types import SimpleNamespace as Namespace
+import numpy as np
+
+def create_variable(dtype="float32"):
+    return Namespace(aval=Namespace(shape=(2,), dtype=np.dtype(dtype)))
+
+def create_literal(value, dtype):
+    return Namespace(val=np.asarray(value), aval=Namespace(shape=(), dtype=np.dtype(dtype)))
+
+def create_equation(name, invars, outvars):
+    return Namespace(primitive=Namespace(name=name), invars=invars, outvars=outvars, params={})
+
+def create_jaxpr(constvars, invars, eqns, outvars):
+    return Namespace(constvars=constvars, invars=invars, eqns=eqns, outvars=outvars)
+
+x = create_variable()
+y = create_variable()
+z = create_variable()
+constant = create_variable()
+"#
+    );
+
+    /// Run `body` with the module that `FAKE_JAX_CODE` defines.
+    fn with_fake_jax(body: impl for<'py> FnOnce(Python<'py>, &Bound<'py, PyModule>)) {
+        Python::initialize();
+        Python::attach(|py| {
+            let module =
+                PyModule::from_code(py, FAKE_JAX_CODE, c"fake_jax.py", c"fake_jax").unwrap();
+            body(py, &module);
+        });
+    }
+
+    /// Evaluate a Python expression in the namespace of the fake JAX module.
+    fn evaluate_expression<'py>(
+        module: &Bound<'py, PyModule>,
+        expression: &str,
+    ) -> Bound<'py, PyAny> {
+        let code = std::ffi::CString::new(expression).unwrap();
+        module.py().eval(&code, Some(&module.dict()), None).unwrap()
+    }
+
+    /// Each `Var` gets one index, in the order of its first appearance.
+    #[test]
+    fn parse_closed_jaxpr_numbers_variables() {
+        with_fake_jax(|_, module| {
+            let closed_jaxpr = evaluate_expression(
+                module,
+                "Namespace(\
+                    jaxpr=create_jaxpr([constant], [x], \
+                        [create_equation('add', [constant, x], [y])], \
+                        [y, x, create_literal(np.float32(1.0), 'float32')]), \
+                    consts=[np.ones(2, dtype=np.float32)])",
+            );
+            let closed_jaxpr = parse_closed_jaxpr(&closed_jaxpr).unwrap();
+            let jaxpr = &closed_jaxpr.jaxpr;
+            assert_eq!(jaxpr.variable_count, 3);
+            assert_eq!(jaxpr.constant_variables[0].index, 0);
+            assert_eq!(jaxpr.argument_variables[0].index, 1);
+            assert_eq!(&*jaxpr.equations[0].outputs, &[2]);
+            assert!(matches!(jaxpr.outputs[0], Atom::Variable(2)));
+            assert!(matches!(jaxpr.outputs[2], Atom::Literal(_)));
+            assert_eq!(closed_jaxpr.constants.len(), 1);
+        });
+    }
+
+    /// A literal whose value has a different dtype than its abstract value raises a `TypeError`.
+    #[test]
+    fn parse_jaxpr_rejects_literal_with_wrong_dtype() {
+        with_fake_jax(|py, module| {
+            let jaxpr = evaluate_expression(
+                module,
+                "create_jaxpr([], [], [], [create_literal(np.float64(1.0), 'float32')])",
+            );
+            let error = parse_jaxpr(&jaxpr).unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+        });
+    }
+
+    /// An equation with a different number of outputs than its primitive raises a `ValueError`.
+    #[test]
+    fn parse_jaxpr_rejects_wrong_output_count() {
+        with_fake_jax(|py, module| {
+            let jaxpr = evaluate_expression(
+                module,
+                "create_jaxpr([], [x], [create_equation('add', [x, x], [y, z])], [y])",
+            );
+            let error = parse_jaxpr(&jaxpr).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+}

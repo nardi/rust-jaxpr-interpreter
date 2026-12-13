@@ -147,3 +147,165 @@ pub fn evaluate_jaxpr<'a, 'out>(
 
     environment.take_outputs(&jaxpr.outputs)
 }
+
+#[cfg(test)]
+mod tests {
+    //! Tests for the evaluation of a `ClosedJaxpr`.
+
+    use ndarray::{ArrayD, CowArray, IxDyn};
+    use pyo3::{PyErr, Python, exceptions::PyKeyError};
+
+    use super::*;
+    use crate::dtype::{DType, assert_value_eq};
+    use crate::jaxpr::{AbstractValue, Equation, Jaxpr};
+    use crate::primitives::{BinaryOperation, Primitive};
+
+    /// Create an owned `float32` value with the given elements, as a vector.
+    fn create_vector<'a>(elements: &[f32]) -> DynValue<'a> {
+        let array = ArrayD::from_shape_vec(IxDyn(&[elements.len()]), elements.to_vec()).unwrap();
+        DynValue::F32(CowArray::from(array))
+    }
+
+    /// Create an input variable for a `float32` vector with `length` elements.
+    fn create_input_variable(index: VariableIndex, length: usize) -> InputVariable {
+        InputVariable {
+            index,
+            abstract_value: AbstractValue {
+                shape: Box::new([length]),
+                dtype: DType::F32,
+            },
+        }
+    }
+
+    /// Create a Jaxpr with the given input variables, equations and outputs.
+    fn create_closed_jaxpr(
+        constant_variables: Vec<InputVariable>,
+        constants: Vec<DynValue<'static>>,
+        argument_variables: Vec<InputVariable>,
+        equations: Vec<Equation>,
+        outputs: Vec<Atom>,
+        variable_count: usize,
+    ) -> ClosedJaxpr {
+        ClosedJaxpr {
+            jaxpr: Jaxpr {
+                constant_variables: constant_variables.into(),
+                argument_variables: argument_variables.into(),
+                outputs: outputs.into(),
+                equations: equations.into(),
+                variable_count,
+            },
+            constants: constants.into(),
+        }
+    }
+
+    /// Create a Jaxpr that adds a constant to its argument and returns the sum twice.
+    fn create_addition_jaxpr() -> ClosedJaxpr {
+        let addition = Equation {
+            inputs: Box::new([Atom::Variable(0), Atom::Variable(1)]),
+            outputs: Box::new([2]),
+            primitive: Primitive::Binary(BinaryOperation::Add),
+        };
+        create_closed_jaxpr(
+            vec![create_input_variable(0, 2)],
+            vec![create_vector(&[1.0, 2.0])],
+            vec![create_input_variable(1, 2)],
+            vec![addition],
+            vec![Atom::Variable(2), Atom::Variable(2)],
+            3,
+        )
+    }
+
+    /// Evaluate `closed_jaxpr` on `arguments`.
+    fn evaluate<'a>(
+        closed_jaxpr: &'a ClosedJaxpr,
+        arguments: Vec<DynValue<'a>>,
+    ) -> PyResult<Vec<DynValue<'static>>> {
+        evaluate_jaxpr(closed_jaxpr, arguments.into_iter().map(Ok))
+    }
+
+    /// Return `true` if `error` is an instance of the Python exception type `T`.
+    fn is_error_type<T: pyo3::PyTypeInfo>(error: &PyErr) -> bool {
+        Python::initialize();
+        Python::attach(|py| error.is_instance_of::<T>(py))
+    }
+
+    /// An output that is returned twice is copied for the first position and moved for the last.
+    #[test]
+    fn evaluate_jaxpr_returns_repeated_output() {
+        let outputs = evaluate(&create_addition_jaxpr(), vec![create_vector(&[3.0, 4.0])]).unwrap();
+        let expected_output = ndarray::array![4.0f32, 6.0].into_dyn();
+        assert_eq!(outputs.len(), 2);
+        for output in outputs {
+            assert_value_eq!(output, F32, expected_output);
+        }
+    }
+
+    /// A literal output is copied from the Jaxpr.
+    #[test]
+    fn evaluate_jaxpr_returns_literal_output() {
+        let closed_jaxpr = create_closed_jaxpr(
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![Atom::Literal(create_vector(&[5.0]))],
+            0,
+        );
+        let outputs = evaluate(&closed_jaxpr, vec![]).unwrap();
+        assert_eq!(outputs[0].shape(), &[1]);
+    }
+
+    /// An argument with a different dtype or shape than its input variable is rejected.
+    #[test]
+    fn evaluate_jaxpr_rejects_wrong_argument() {
+        let closed_jaxpr = create_addition_jaxpr();
+        let integer_argument = DynValue::I32(CowArray::from(ArrayD::zeros(IxDyn(&[2]))));
+        let error = evaluate(&closed_jaxpr, vec![integer_argument]).unwrap_err();
+        assert!(is_error_type::<PyTypeError>(&error));
+        let error = evaluate(&closed_jaxpr, vec![create_vector(&[1.0])]).unwrap_err();
+        assert!(is_error_type::<PyValueError>(&error));
+    }
+
+    /// Too many or too few arguments are rejected.
+    #[test]
+    fn evaluate_jaxpr_rejects_wrong_argument_count() {
+        let closed_jaxpr = create_addition_jaxpr();
+        let error = evaluate(&closed_jaxpr, vec![]).unwrap_err();
+        assert!(is_error_type::<PyValueError>(&error));
+        let arguments = vec![create_vector(&[1.0, 2.0]), create_vector(&[1.0, 2.0])];
+        let error = evaluate(&closed_jaxpr, arguments).unwrap_err();
+        assert!(is_error_type::<PyValueError>(&error));
+    }
+
+    /// A constant that does not match its input variable is rejected.
+    #[test]
+    fn evaluate_jaxpr_rejects_wrong_constant() {
+        let closed_jaxpr = create_closed_jaxpr(
+            vec![create_input_variable(0, 2)],
+            vec![create_vector(&[1.0])],
+            vec![],
+            vec![],
+            vec![],
+            1,
+        );
+        let error = evaluate(&closed_jaxpr, vec![]).unwrap_err();
+        assert!(is_error_type::<PyValueError>(&error));
+    }
+
+    /// A variable that is read or returned before it is written raises a `KeyError`.
+    #[test]
+    fn evaluate_jaxpr_rejects_unwritten_variable() {
+        let addition = Equation {
+            inputs: Box::new([Atom::Variable(0)]),
+            outputs: Box::new([1]),
+            primitive: Primitive::Binary(BinaryOperation::Add),
+        };
+        let reading_jaxpr = create_closed_jaxpr(vec![], vec![], vec![], vec![addition], vec![], 2);
+        let error = evaluate(&reading_jaxpr, vec![]).unwrap_err();
+        assert!(is_error_type::<PyKeyError>(&error));
+        let returning_jaxpr =
+            create_closed_jaxpr(vec![], vec![], vec![], vec![], vec![Atom::Variable(0)], 1);
+        let error = evaluate(&returning_jaxpr, vec![]).unwrap_err();
+        assert!(is_error_type::<PyKeyError>(&error));
+    }
+}

@@ -63,3 +63,85 @@ pub struct ClosedJaxpr {
     pub jaxpr: Jaxpr,
     pub constants: Box<[DynValue<'static>]>,
 }
+
+#[cfg(test)]
+mod tests {
+    //! Tests for the data model of a Jaxpr. The types only contain data, so the tests check how
+    //! they combine.
+
+    use ndarray::{ArrayD, CowArray, IxDyn};
+
+    use super::*;
+    use crate::dtype::DType;
+    use crate::primitives::Primitive;
+
+    /// Create an input variable with the given slot and a scalar `float32` declaration.
+    fn create_input_variable(index: VariableIndex) -> InputVariable {
+        InputVariable {
+            index,
+            abstract_value: AbstractValue {
+                shape: Box::new([]),
+                dtype: DType::F32,
+            },
+        }
+    }
+
+    /// An abstract value is equal to another one with the same shape and dtype.
+    #[test]
+    fn abstract_values_compare_by_shape_and_dtype() {
+        let first = AbstractValue {
+            shape: Box::new([2, 3]),
+            dtype: DType::F32,
+        };
+        let same = AbstractValue {
+            shape: Box::new([2, 3]),
+            dtype: DType::F32,
+        };
+        let other_shape = AbstractValue {
+            shape: Box::new([3, 2]),
+            dtype: DType::F32,
+        };
+        assert_eq!(first, same);
+        assert_ne!(first, other_shape);
+    }
+
+    /// An equation can contain a variable and a literal as inputs.
+    #[test]
+    fn equation_contains_variable_and_literal_inputs() {
+        let literal = DynValue::F32(CowArray::from(ArrayD::zeros(IxDyn(&[]))));
+        let primitive = crate::primitives::BinaryOperation::parse("add")
+            .map(Primitive::Binary)
+            .unwrap();
+        let equation = Equation {
+            inputs: Box::new([Atom::Variable(0), Atom::Literal(literal)]),
+            outputs: Box::new([1]),
+            primitive,
+        };
+        assert!(matches!(equation.inputs[0], Atom::Variable(0)));
+        assert!(matches!(equation.inputs[1], Atom::Literal(_)));
+        assert_eq!(equation.outputs.as_ref(), &[1]);
+    }
+
+    /// A closed Jaxpr contains one constant value for each constant variable.
+    #[test]
+    fn closed_jaxpr_contains_constants_and_equations() {
+        let constant = DynValue::F32(CowArray::from(ArrayD::zeros(IxDyn(&[]))));
+        let jaxpr = Jaxpr {
+            constant_variables: Box::new([create_input_variable(0)]),
+            argument_variables: Box::new([create_input_variable(1)]),
+            outputs: Box::new([Atom::Variable(1)]),
+            equations: Box::new([]),
+            variable_count: 2,
+        };
+        let closed_jaxpr = ClosedJaxpr {
+            jaxpr,
+            constants: Box::new([constant]),
+        };
+        assert_eq!(closed_jaxpr.constants.len(), 1);
+        assert_eq!(
+            closed_jaxpr.jaxpr.constant_variables.len(),
+            closed_jaxpr.constants.len()
+        );
+        assert_eq!(closed_jaxpr.jaxpr.variable_count, 2);
+    }
+}

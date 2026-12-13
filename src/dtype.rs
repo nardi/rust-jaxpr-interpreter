@@ -22,7 +22,7 @@ pub enum DType {
 }
 
 impl DType {
-    /// The Numpy name of the dtype, used in error messages.
+    /// The NumPy name of the dtype, used in error messages.
     pub fn name(self) -> &'static str {
         match self {
             DType::Bool => "bool",
@@ -38,7 +38,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for DType {
     type Error = PyErr;
 
     fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
-        // Usually the object is already a Numpy dtype descriptor. If it is not (for example a
+        // Usually the object is already a NumPy dtype descriptor. If it is not (for example a
         // Python type or a string coming from a primitive parameter), fall back to normalising it
         // with `numpy.dtype(obj)`.
         let descriptor = match obj.cast::<PyArrayDescr>() {
@@ -152,7 +152,7 @@ impl<'a> DynValue<'a> {
         }
     }
 
-    /// Convert into a Numpy array, copying the data if the value was a view.
+    /// Convert into a NumPy array, copying the data if the value was a view.
     pub fn into_pyarray<'py>(self, py: Python<'py>) -> Bound<'py, PyAny> {
         match self {
             DynValue::Bool(array) => {
@@ -432,3 +432,139 @@ pub(crate) use dispatch_binary_compare;
 pub(crate) use dispatch_binary_numeric;
 pub(crate) use dispatch_unary_float;
 pub(crate) use dispatch_unary_numeric;
+
+/// Assert that a `DynValue` has the dtype named by `$variant` and that its array equals `$expected`.
+/// The dtype assertion runs first, so the `if let` always matches when it is reached.
+#[cfg(test)]
+macro_rules! assert_value_eq {
+    ($value:expr, $variant:ident, $expected:expr) => {
+        assert_eq!($value.dtype(), $crate::dtype::DType::$variant);
+        if let $crate::dtype::DynValue::$variant(array) = &$value {
+            assert_eq!(array, &$expected);
+        }
+    };
+}
+
+#[cfg(test)]
+pub(crate) use assert_value_eq;
+
+#[cfg(test)]
+mod tests {
+    //! Tests for `DType`, `DynValue` and the conversions between dtypes.
+
+    use super::*;
+    use ndarray::{arr0, array};
+
+    /// `broadcast_zip` combines operands of different shapes and rejects incompatible shapes.
+    #[test]
+    fn broadcast_zip_broadcasts_the_operands() {
+        Python::initialize();
+        let lhs: CowArray<f32, IxDyn> = array![[1.0f32], [2.0]].into_dyn().into();
+        let rhs: CowArray<f32, IxDyn> = array![10.0f32, 20.0, 30.0].into_dyn().into();
+        let sum = broadcast_zip("add", &lhs, &rhs, |a, b| a + b).unwrap();
+        assert_eq!(sum.shape(), &[2, 3]);
+        assert_eq!(sum[[1, 2]], 32.0);
+        let mismatched: CowArray<f32, IxDyn> = array![1.0f32, 2.0].into_dyn().into();
+        assert!(broadcast_zip("add", &mismatched, &rhs, |a, b| a + b).is_err());
+    }
+
+    /// The `DType::name` method returns the NumPy name of each dtype.
+    #[test]
+    fn dtype_name_returns_numpy_names() {
+        assert_eq!(DType::Bool.name(), "bool");
+        assert_eq!(DType::I32.name(), "int32");
+        assert_eq!(DType::I64.name(), "int64");
+        assert_eq!(DType::F32.name(), "float32");
+        assert_eq!(DType::F64.name(), "float64");
+    }
+
+    /// Extracting a `DType` from a Python type or a name normalizes it with `numpy.dtype`.
+    #[test]
+    fn dtype_extract_normalizes_python_type_and_name() {
+        Python::initialize();
+        Python::attach(|py| {
+            // A Python type is not a NumPy descriptor, so it goes through `numpy.dtype`.
+            let float_type = py.import("builtins").unwrap().getattr("float").unwrap();
+            assert_eq!(float_type.extract::<DType>().unwrap(), DType::F64);
+            // A string is normalised the same way.
+            let name = "int64".into_pyobject(py).unwrap();
+            assert_eq!(name.extract::<DType>().unwrap(), DType::I64);
+        });
+    }
+
+    /// Extracting a `DType` from an unsupported dtype raises a `TypeError` that names the dtype.
+    #[test]
+    fn dtype_extract_rejects_float16() {
+        Python::initialize();
+        Python::attach(|py| {
+            let name = "float16".into_pyobject(py).unwrap();
+            let error = name.extract::<DType>().unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+            assert!(error.to_string().contains("float16"));
+        });
+    }
+
+    /// The `as_scalar_bool` method reads the element of a single-element boolean value.
+    #[test]
+    fn as_scalar_bool_reads_single_element() {
+        let value = DynValue::Bool(arr0(true).into_dyn().into());
+        assert!(value.as_scalar_bool().unwrap());
+    }
+
+    /// The `as_scalar_bool` method raises a `TypeError` for a value that is not boolean.
+    #[test]
+    fn as_scalar_bool_rejects_integer_value() {
+        Python::initialize();
+        Python::attach(|py| {
+            let value = DynValue::I32(arr0(1).into_dyn().into());
+            let error = value.as_scalar_bool().unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+        });
+    }
+
+    /// The `as_scalar_bool` method raises a `ValueError` for an array with two elements.
+    #[test]
+    fn as_scalar_bool_rejects_two_element_array() {
+        Python::initialize();
+        Python::attach(|py| {
+            let value = DynValue::Bool(array![true, false].into_dyn().into());
+            let error = value.as_scalar_bool().unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+
+    /// The `as_scalar_index` method reads the element of a single-element int64 value.
+    #[test]
+    fn as_scalar_index_reads_int64_scalar() {
+        let value = DynValue::I64(arr0(7).into_dyn().into());
+        assert_eq!(value.as_scalar_index().unwrap(), 7);
+    }
+
+    /// The `as_scalar_index` method raises a `TypeError` for a floating point value.
+    #[test]
+    fn as_scalar_index_rejects_float_value() {
+        Python::initialize();
+        Python::attach(|py| {
+            let value = DynValue::F32(arr0(1.0).into_dyn().into());
+            let error = value.as_scalar_index().unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+        });
+    }
+
+    /// The `broadcast_shapes` function aligns the trailing dimensions and takes the larger size.
+    #[test]
+    fn broadcast_shapes_aligns_trailing_dimensions() {
+        assert_eq!(broadcast_shapes("add", &[3], &[2, 3]).unwrap(), vec![2, 3]);
+        assert_eq!(broadcast_shapes("add", &[1], &[4]).unwrap(), vec![4]);
+    }
+
+    /// The `broadcast_shapes` function raises a `ValueError` for sizes that do not broadcast.
+    #[test]
+    fn broadcast_shapes_rejects_incompatible_shapes() {
+        Python::initialize();
+        Python::attach(|py| {
+            let error = broadcast_shapes("add", &[2], &[3]).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+}

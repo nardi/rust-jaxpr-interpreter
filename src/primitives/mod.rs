@@ -131,3 +131,105 @@ fn input_count_error(expected_count: usize, actual_count: usize) -> PyErr {
         "The primitive expects {expected_count} inputs, but the equation has {actual_count}."
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dtype::DType;
+    use crate::dtype::assert_value_eq;
+    use ndarray::array;
+
+    /// The `parse_primitive` function reads the target dtype of `convert_element_type`.
+    #[test]
+    fn parse_primitive_reads_convert_element_type_dtype() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            parameters.set_item("new_dtype", "float32").unwrap();
+            let primitive = parse_primitive("convert_element_type", &parameters).unwrap();
+            assert!(matches!(
+                primitive,
+                Primitive::ConvertElementType(ConvertElementType {
+                    new_dtype: DType::F32
+                })
+            ));
+        });
+    }
+
+    /// The `parse_primitive` function reads the shape and broadcast dimensions of `broadcast_in_dim`.
+    #[test]
+    fn parse_primitive_reads_broadcast_in_dim_parameters() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            parameters.set_item("shape", vec![2usize, 3]).unwrap();
+            parameters
+                .set_item("broadcast_dimensions", vec![1usize])
+                .unwrap();
+            let primitive = parse_primitive("broadcast_in_dim", &parameters).unwrap();
+            assert!(matches!(
+                &primitive,
+                Primitive::BroadcastInDim(broadcast)
+                    if *broadcast.shape == [2usize, 3] && *broadcast.broadcast_dimensions == [1]
+            ));
+        });
+    }
+
+    /// The `parse_primitive` function raises a `KeyError` when `convert_element_type` lacks its dtype.
+    #[test]
+    fn parse_primitive_rejects_missing_convert_element_type_dtype() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            let error = parse_primitive("convert_element_type", &parameters).unwrap_err();
+            assert!(error.is_instance_of::<pyo3::exceptions::PyKeyError>(py));
+        });
+    }
+
+    /// The `parse_primitive` function raises a `KeyError` when `broadcast_in_dim` lacks its shape.
+    #[test]
+    fn parse_primitive_rejects_missing_broadcast_in_dim_shape() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            let error = parse_primitive("broadcast_in_dim", &parameters).unwrap_err();
+            assert!(error.is_instance_of::<pyo3::exceptions::PyKeyError>(py));
+        });
+    }
+
+    /// The `evaluate` method of a unary primitive negates the elements of its operand.
+    #[test]
+    fn primitive_evaluate_negates_unary_operand() {
+        let primitive = Primitive::Unary(UnaryOperation::Neg);
+        let inputs = [DynValue::F32(array![1.0, -2.0].into_dyn().into())];
+        let outputs = primitive.evaluate(&inputs).unwrap();
+        assert_value_eq!(outputs[0], F32, array![-1.0f32, 2.0].into_dyn());
+    }
+
+    /// The `evaluate` method of a unary primitive raises a `ValueError` for two inputs.
+    #[test]
+    fn primitive_evaluate_rejects_unary_with_two_inputs() {
+        Python::initialize();
+        Python::attach(|py| {
+            let primitive = Primitive::Unary(UnaryOperation::Neg);
+            let inputs = [
+                DynValue::F32(array![1.0].into_dyn().into()),
+                DynValue::F32(array![2.0].into_dyn().into()),
+            ];
+            let error = primitive.evaluate(&inputs).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+
+    /// The `evaluate` method of a binary primitive raises a `ValueError` for one input.
+    #[test]
+    fn primitive_evaluate_rejects_binary_with_one_input() {
+        Python::initialize();
+        Python::attach(|py| {
+            let primitive = Primitive::Binary(BinaryOperation::Add);
+            let inputs = [DynValue::F32(array![1.0].into_dyn().into())];
+            let error = primitive.evaluate(&inputs).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+}
