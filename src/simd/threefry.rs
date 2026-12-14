@@ -42,8 +42,7 @@ fn hash_words(schedule: [u32; 3], first: u32, second: u32) -> (u32, u32) {
 }
 
 /// Hash one pair of counter words with a key of two words.
-#[cfg(test)]
-fn hash_pair(key_first: u32, key_second: u32, first: u32, second: u32) -> (u32, u32) {
+pub fn hash_pair(key_first: u32, key_second: u32, first: u32, second: u32) -> (u32, u32) {
     hash_words(key_schedule(key_first, key_second), first, second)
 }
 

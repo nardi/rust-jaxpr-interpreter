@@ -207,6 +207,30 @@ def measure_random_numbers() -> tuple[float, float]:
     )
 
 
+def measure_special_functions() -> tuple[float, float]:
+    """Time the incomplete gamma, Bessel and Hurwitz zeta functions on 10^5 values and 10^4
+    gamma samples, in single precision."""
+    rng = np.random.default_rng(0)
+    shapes = np.exp(rng.uniform(-2, 3, 100_000)).astype(np.float32)
+    arguments = np.exp(rng.uniform(-2, 3, 100_000)).astype(np.float32)
+    key = jax.random.key(0)
+
+    def evaluate(shapes, arguments, key):
+        return (
+            jax.lax.igamma(shapes, arguments),
+            jax.lax.bessel_i1e(arguments),
+            jax.lax.zeta(shapes + 1, arguments),
+            jax.random.gamma(key, shapes[:10_000]),
+        )
+
+    oxijax_function = ojx.jit(evaluate)
+    jax_function = jax.jit(evaluate)
+    return (
+        measure_median(lambda: oxijax_function(shapes, arguments, key), 3),
+        measure_median(lambda: jax.block_until_ready(jax_function(shapes, arguments, key)), 3),
+    )
+
+
 def measure_fourier_transforms() -> tuple[float, float]:
     """Time a complex transform of 2^18 values, a real transform of 2^18 values and a
     two-dimensional transform of 512 by 512 values, all in single precision."""
@@ -444,6 +468,11 @@ TARGETS = (
         "Uniform and normal draws of 1.1 * 10^6 values and a key split, compared with `jax.jit`",
         2.0,
         measure_random_numbers,
+    ),
+    Target(
+        "Special functions on 10^5 values and 10^4 gamma samples, compared with `jax.jit`",
+        2.0,
+        measure_special_functions,
     ),
     Target(
         "Complex, real and two-dimensional transforms, compared with `jax.jit`",
