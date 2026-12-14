@@ -13,14 +13,20 @@ mod construction;
 mod control_flow;
 mod conversion;
 mod cumulative;
+mod dot_general;
 mod higher_order;
 mod identity;
+mod lu;
+mod matrix;
+mod orthogonal;
 mod precision;
 mod reduction;
 mod selection;
 mod shape;
 mod slicing;
 mod sorting;
+mod spectral;
+mod triangular;
 mod unary;
 
 use pyo3::{
@@ -38,14 +44,19 @@ pub use construction::{Concatenate, Iota, Pad};
 pub use control_flow::{Cond, While};
 pub use conversion::{BitcastConvertType, ConvertElementType};
 pub use cumulative::Cumulative;
-pub use higher_order::Call;
+pub use dot_general::DotGeneral;
+pub use higher_order::{Call, CustomLinearSolve, PlatformIndex};
 pub use identity::Identity;
+pub use lu::{Lu, LuPivotsToPermutation};
+pub use orthogonal::{HouseholderProduct, Qr};
 pub use precision::ReducePrecision;
 pub use reduction::Reduction;
 pub use selection::SelectN;
 pub use shape::{BroadcastInDim, Reshape, Reverse, Squeeze, Tile, Transpose};
 pub use slicing::{DynamicSlice, DynamicUpdateSlice, Split, StaticSlice};
 pub use sorting::{Sort, TopK};
+pub use spectral::{Eigh, Svd};
+pub use triangular::{Cholesky, TriangularSolve};
 pub use unary::UnaryOperation;
 
 /// A primitive with its parameters.
@@ -58,6 +69,15 @@ pub enum Primitive {
     Reduction(Reduction),
     ArgReduction(ArgReduction),
     Cumulative(Cumulative),
+    DotGeneral(DotGeneral),
+    Cholesky(Cholesky),
+    Lu(Lu),
+    Qr(Qr),
+    HouseholderProduct(HouseholderProduct),
+    Eigh(Eigh),
+    Svd(Svd),
+    LuPivotsToPermutation(LuPivotsToPermutation),
+    TriangularSolve(TriangularSolve),
     Sort(Sort),
     TopK(TopK),
     ReducePrecision(ReducePrecision),
@@ -80,6 +100,8 @@ pub enum Primitive {
     While(While),
     Cond(Cond),
     Call(Call),
+    CustomLinearSolve(CustomLinearSolve),
+    PlatformIndex(PlatformIndex),
 }
 
 /// Map a JAX primitive name and its parameters to a `Primitive`.
@@ -112,6 +134,17 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         "broadcast_in_dim" => Ok(Primitive::BroadcastInDim(BroadcastInDim::parse(
             parameters,
         )?)),
+        "qr" => Qr::parse(parameters).map(Primitive::Qr),
+        "householder_product" => Ok(Primitive::HouseholderProduct(HouseholderProduct)),
+        "eigh" => Eigh::parse(parameters).map(Primitive::Eigh),
+        "svd" => Svd::parse(parameters).map(Primitive::Svd),
+        "lu" => Ok(Primitive::Lu(Lu)),
+        "lu_pivots_to_permutation" => {
+            LuPivotsToPermutation::parse(parameters).map(Primitive::LuPivotsToPermutation)
+        }
+        "cholesky" => Ok(Primitive::Cholesky(Cholesky)),
+        "triangular_solve" => TriangularSolve::parse(parameters).map(Primitive::TriangularSolve),
+        "dot_general" => DotGeneral::parse(parameters).map(Primitive::DotGeneral),
         "sort" => Ok(Primitive::Sort(Sort::parse(parameters)?)),
         "top_k" => Ok(Primitive::TopK(TopK::parse(parameters)?)),
         "reduce_precision" => ReducePrecision::parse(parameters).map(Primitive::ReducePrecision),
@@ -134,6 +167,10 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         "add_any" => Ok(Primitive::Binary(BinaryOperation::Add)),
         "while" => Ok(Primitive::While(While::parse(parameters)?)),
         "cond" => Ok(Primitive::Cond(Cond::parse(parameters)?)),
+        "custom_linear_solve" => {
+            CustomLinearSolve::parse(parameters).map(Primitive::CustomLinearSolve)
+        }
+        "platform_index" => PlatformIndex::parse(parameters).map(Primitive::PlatformIndex),
         "jit" | "custom_jvp_call" => Ok(Primitive::Call(Call::parse(name, parameters)?)),
         _ => Err(PyNotImplementedError::new_err(format!(
             "The primitive `{name}` is not supported by oxijax."
@@ -152,6 +189,11 @@ impl Primitive {
             | Primitive::Reduction(_)
             | Primitive::ArgReduction(_)
             | Primitive::Cumulative(_)
+            | Primitive::DotGeneral(_)
+            | Primitive::Cholesky(_)
+            | Primitive::HouseholderProduct(_)
+            | Primitive::LuPivotsToPermutation(_)
+            | Primitive::TriangularSolve(_)
             | Primitive::ReducePrecision(_)
             | Primitive::BroadcastInDim(_)
             | Primitive::Reshape(_)
@@ -170,10 +212,15 @@ impl Primitive {
             Primitive::Split(split) => split.output_count(),
             Primitive::Sort(_) => input_count,
             Primitive::TopK(_) => 2,
+            Primitive::Lu(_) => 3,
+            Primitive::Qr(_) | Primitive::Eigh(_) => 2,
+            Primitive::Svd(svd) => svd.output_count(),
             Primitive::Identity(_) => input_count,
             Primitive::While(while_loop) => while_loop.output_count(input_count),
             Primitive::Cond(cond) => cond.output_count(),
             Primitive::Call(call) => call.output_count(),
+            Primitive::CustomLinearSolve(solve) => solve.output_count(),
+            Primitive::PlatformIndex(_) => 1,
         }
     }
 
@@ -202,6 +249,32 @@ impl Primitive {
             }
             Primitive::Cumulative(cumulative) => {
                 Ok(vec![cumulative.evaluate(single_input(inputs)?)?])
+            }
+            Primitive::DotGeneral(dot_general) => {
+                let [left, right] = inputs else {
+                    return Err(input_count_error(2, inputs.len()));
+                };
+                Ok(vec![dot_general.evaluate(left, right)?])
+            }
+            Primitive::Qr(qr) => qr.evaluate(single_input(inputs)?),
+            Primitive::Eigh(eigh) => eigh.evaluate(single_input(inputs)?),
+            Primitive::Svd(svd) => svd.evaluate(single_input(inputs)?),
+            Primitive::HouseholderProduct(product) => {
+                let [reflections, factors] = inputs else {
+                    return Err(input_count_error(2, inputs.len()));
+                };
+                Ok(vec![product.evaluate(reflections, factors)?])
+            }
+            Primitive::Lu(lu) => lu.evaluate(single_input(inputs)?),
+            Primitive::LuPivotsToPermutation(conversion) => {
+                Ok(vec![conversion.evaluate(single_input(inputs)?)?])
+            }
+            Primitive::Cholesky(cholesky) => Ok(vec![cholesky.evaluate(single_input(inputs)?)?]),
+            Primitive::TriangularSolve(solve) => {
+                let [matrix, rhs] = inputs else {
+                    return Err(input_count_error(2, inputs.len()));
+                };
+                Ok(vec![solve.evaluate(matrix, rhs)?])
             }
             Primitive::Sort(sort) => sort.evaluate(inputs),
             Primitive::TopK(top_k) => top_k.evaluate(single_input(inputs)?),
@@ -239,6 +312,8 @@ impl Primitive {
             Primitive::While(while_loop) => while_loop.evaluate(inputs),
             Primitive::Cond(cond) => cond.evaluate(inputs),
             Primitive::Call(call) => call.evaluate(inputs),
+            Primitive::CustomLinearSolve(solve) => solve.evaluate(inputs),
+            Primitive::PlatformIndex(platform) => Ok(vec![platform.evaluate()]),
         }
     }
 }
@@ -285,6 +360,32 @@ mod tests {
     use crate::dtype::DType;
     use crate::dtype::assert_value_eq;
     use ndarray::array;
+
+    /// A primitive with two operands raises a `ValueError` if the equation has another count.
+    #[test]
+    fn evaluate_checks_the_input_count_of_binary_linear_algebra() {
+        let primitives = [
+            Primitive::HouseholderProduct(HouseholderProduct),
+            Primitive::TriangularSolve(TriangularSolve {
+                left_side: true,
+                lower: true,
+                transpose_a: false,
+                unit_diagonal: false,
+            }),
+            Primitive::DotGeneral(DotGeneral {
+                left_contracting: Box::new([1]),
+                right_contracting: Box::new([0]),
+                left_batch: Box::new([]),
+                right_batch: Box::new([]),
+                preferred_element_type: None,
+            }),
+        ];
+        let value = DynValue::F64(array![[1.0f64]].into_dyn().into());
+        for primitive in primitives {
+            let error = primitive.evaluate(&[value.view()]).unwrap_err();
+            Python::attach(|py| assert!(error.is_instance_of::<PyValueError>(py)));
+        }
+    }
 
     /// The `parse_primitive` function reads the target dtype of `convert_element_type`.
     #[test]
