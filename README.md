@@ -150,6 +150,12 @@ arrays.
 - Slicing primitives: `slice` with strides, `split`, `dynamic_slice` and
   `dynamic_update_slice`. The dynamic primitives clamp the start indices, so that the
   part is inside the operand. The `iota` primitive creates arrays of indices.
+- Indexing primitives: `gather`, `scatter`, `scatter-add`, `scatter-sub`, `scatter-mul`,
+  `scatter-min` and `scatter-max`, with batching dimensions. The modes `CLIP`,
+  `FILL_OR_DROP` and `PROMISE_IN_BOUNDS` are supported, and `ONE_HOT` raises
+  `NotImplementedError`. A `gather` with the mode `FILL_OR_DROP` fills a window outside
+  the operand with NaN for floating point values, with the smallest value for signed
+  integers and with the largest value for unsigned integers, unless `fill_value` is set.
 - Selection and control flow: `select_n` with a boolean predicate and two cases or an
   integer predicate and any number of cases, `while` and `cond`.
 - The `dot_general` primitive, for `float32`, `float64` and the integer dtypes, with the
@@ -180,20 +186,18 @@ arrays.
   errors. The `cholesky` primitive returns NaN for a matrix that is not positive
   definite, like XLA does.
 - Programs that use other primitives do not run. For example,
-  [Optimistix](https://github.com/patrick-kidger/optimistix) needs indexing primitives
-  such as `gather`, and primitives that Equinox and Lineax define, such as
-  `linear_solve`.
+  [Optimistix](https://github.com/patrick-kidger/optimistix) needs primitives that
+  Equinox and Lineax define, such as `linear_solve`.
 
 ### Next steps
 
 1. Collect more test cases, for example simple examples from libraries that use JAX,
    such as [Flax](https://flax.readthedocs.io/en/v0.8.1/examples/index.html).
-2. Add indexing primitives such as `gather`, with the native integer arrays.
-3. Add the remaining primitives, until all test cases run.
-4. Evaluate [shape-polymorphic
+2. Add the remaining primitives, until all test cases run.
+3. Evaluate [shape-polymorphic
    traces](https://docs.jax.dev/en/latest/export/shape_poly.html). JAX compiles such a
    trace again for each concrete shape.
-5. Evaluate traces on sparse arrays, without a change to the traced code.
+4. Evaluate traces on sparse arrays, without a change to the traced code.
 
 ## License
 

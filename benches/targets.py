@@ -161,6 +161,33 @@ def measure_sorting() -> tuple[float, float]:
     )
 
 
+def measure_indexing() -> tuple[float, float]:
+    """Time a gather of rows, a gather of single elements and a scatter-add of rows on a
+    `float32` matrix with 10^5 rows and 16 columns."""
+    rng = np.random.default_rng(0)
+    matrix = rng.random((100_000, 16), dtype=np.float32)
+    rows = rng.integers(0, 100_000, size=100_000, dtype=np.int32)
+    columns = rng.integers(0, 16, size=100_000, dtype=np.int32)
+    updates = rng.random((100_000, 16), dtype=np.float32)
+
+    def index_with_jax(
+        matrix: jax.Array, rows: jax.Array, columns: jax.Array, updates: jax.Array
+    ) -> tuple[jax.Array, ...]:
+        return (
+            matrix[rows],
+            matrix[rows, columns],
+            matrix.at[rows].add(updates),
+        )
+
+    oxijax_function = ojx.jit(index_with_jax)
+    jax_function = jax.jit(index_with_jax)
+    arguments = (matrix, rows, columns, updates)
+    return (
+        measure_median(lambda: oxijax_function(*arguments), 5),
+        measure_median(lambda: jax.block_until_ready(jax_function(*arguments)), 5),
+    )
+
+
 def measure_matrix_product() -> tuple[float, float]:
     """Time the product of two 512 by 512 `float64` matrices."""
     rng = np.random.default_rng(0)
@@ -267,6 +294,11 @@ TARGETS = (
         "Sorts of 2 * 10^6 values, compared with NumPy",
         6.0,
         measure_sorting,
+    ),
+    Target(
+        "Gathers and a scatter-add on 10^5 rows, compared with `jax.jit`",
+        10.0,
+        measure_indexing,
     ),
     Target(
         "Product of two 512 by 512 `float64` matrices, compared with `jax.jit`",
