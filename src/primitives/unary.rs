@@ -5,13 +5,25 @@
 //! parameter selects the output dtype. The special functions `erf_inv` and `digamma` have no
 //! implementation in the standard library or `libm`, so this module contains their approximations.
 
-use num_traits::{AsPrimitive, Float};
-use pyo3::{PyResult, exceptions::PyValueError, prelude::*, types::PyDict};
+use ndarray::{CowArray, IxDyn};
+use num_complex::Complex;
+use num_traits::{AsPrimitive, Float, FloatConst};
+use pyo3::{
+    PyResult,
+    exceptions::{PyTypeError, PyValueError},
+    prelude::*,
+    types::PyDict,
+};
 
 use super::arithmetic::XlaArithmetic;
+use super::complex::{
+    compute_complex_acos, compute_complex_acosh, compute_complex_asin, compute_complex_asinh,
+    compute_complex_tan, compute_complex_tanh, divide_complex,
+};
+use super::conversion::ConvertElementType;
 use crate::dtype::{
-    DynValue, dispatch_elementwise_unary, dispatch_elementwise_unary_into,
-    dispatch_elementwise_unary_with_fallback,
+    DType, DynValue, create_unsupported_dtype_error, dispatch_elementwise_unary,
+    dispatch_elementwise_unary_into, dispatch_elementwise_unary_with_fallback,
 };
 use crate::parse::parse_parameter;
 use crate::simd::math::VectorizableFloat;
@@ -64,6 +76,10 @@ pub enum UnaryOperation {
     ErfInv,
     Lgamma,
     Digamma,
+    // The parts of a complex number and its conjugate.
+    Real,
+    Imag,
+    Conj,
 }
 
 /// The tie-breaking rule of the primitive `round`, as the `jax.lax.RoundingMethod` enum.
@@ -122,6 +138,9 @@ impl UnaryOperation {
             "erf_inv" => UnaryOperation::ErfInv,
             "lgamma" => UnaryOperation::Lgamma,
             "digamma" => UnaryOperation::Digamma,
+            "real" => UnaryOperation::Real,
+            "imag" => UnaryOperation::Imag,
+            "conj" => UnaryOperation::Conj,
             _ => return Ok(None),
         };
         Ok(Some(operation))
@@ -169,12 +188,35 @@ impl UnaryOperation {
             UnaryOperation::ErfInv => "erf_inv",
             UnaryOperation::Lgamma => "lgamma",
             UnaryOperation::Digamma => "digamma",
+            UnaryOperation::Real => "real",
+            UnaryOperation::Imag => "imag",
+            UnaryOperation::Conj => "conj",
         }
     }
 
     /// Apply the operation to each element of `value` and return the owned result.
     pub fn evaluate<'r>(self, value: &DynValue) -> PyResult<DynValue<'r>> {
         let name = self.name();
+        // The complex dtypes have their own implementations. The conjugate of a real value is a
+        // complex value.
+        match (self, value) {
+            (_, DynValue::C64(array)) => {
+                return self.evaluate_complex(array, DynValue::C64, DynValue::F32);
+            }
+            (_, DynValue::C128(array)) => {
+                return self.evaluate_complex(array, DynValue::C128, DynValue::F64);
+            }
+            (UnaryOperation::Conj, DynValue::F32(_) | DynValue::F64(_)) => {
+                let target = if value.dtype() == DType::F32 {
+                    DType::C64
+                } else {
+                    DType::C128
+                };
+                let complex_value = ConvertElementType { new_dtype: target }.evaluate(value);
+                return self.evaluate(&complex_value);
+            }
+            _ => {}
+        }
         match self {
             UnaryOperation::IntegerPow { exponent } => evaluate_integer_pow(exponent, value),
             UnaryOperation::Sin => {
@@ -361,7 +403,82 @@ impl UnaryOperation {
                 [F32] => |element| evaluate_digamma(f64::from(element)) as f32,
                 [F64] => |element| evaluate_digamma(element),
             }),
+            // The parts of a real value do not exist. The complex operands returned above.
+            UnaryOperation::Real | UnaryOperation::Imag | UnaryOperation::Conj => {
+                Err(create_unsupported_dtype_error(name, value))
+            }
         }
+    }
+
+    /// Apply the operation to each element of a complex array. The constructor of the result is
+    /// `wrap_complex` for a complex result and `wrap_real` for a real result.
+    ///
+    /// The operations that have no definition for complex numbers raise `TypeError`.
+    fn evaluate_complex<'r, T: Float + FloatConst>(
+        self,
+        array: &CowArray<Complex<T>, IxDyn>,
+        wrap_complex: fn(CowArray<'r, Complex<T>, IxDyn>) -> DynValue<'r>,
+        wrap_real: fn(CowArray<'r, T, IxDyn>) -> DynValue<'r>,
+    ) -> PyResult<DynValue<'r>> {
+        let complex_function: fn(Complex<T>) -> Complex<T> = match self {
+            UnaryOperation::Real => return Ok(wrap_real(array.mapv(|element| element.re).into())),
+            UnaryOperation::Imag => return Ok(wrap_real(array.mapv(|element| element.im).into())),
+            UnaryOperation::Abs => return Ok(wrap_real(array.mapv(Complex::norm).into())),
+            UnaryOperation::IntegerPow { exponent } => {
+                return Ok(wrap_complex(
+                    array.mapv(|element| element.powi(exponent)).into(),
+                ));
+            }
+            UnaryOperation::Neg => |element| -element,
+            UnaryOperation::Copy => |element| element,
+            UnaryOperation::Conj => |element| element.conj(),
+            UnaryOperation::Square => |element| element * element,
+            UnaryOperation::Exp => |element| element.exp(),
+            UnaryOperation::Log => |element| element.ln(),
+            UnaryOperation::Sqrt => |element| element.sqrt(),
+            UnaryOperation::Sin => |element| element.sin(),
+            UnaryOperation::Cos => |element| element.cos(),
+            UnaryOperation::Tan => compute_complex_tan,
+            UnaryOperation::Sinh => |element| element.sinh(),
+            UnaryOperation::Cosh => |element| element.cosh(),
+            UnaryOperation::Tanh => compute_complex_tanh,
+            UnaryOperation::Asin => compute_complex_asin,
+            UnaryOperation::Acos => compute_complex_acos,
+            UnaryOperation::Atan => |element| element.atan(),
+            UnaryOperation::Asinh => compute_complex_asinh,
+            UnaryOperation::Acosh => compute_complex_acosh,
+            UnaryOperation::Atanh => |element| element.atanh(),
+            UnaryOperation::Exp2 => |element| (element * Complex::new(T::LN_2(), T::zero())).exp(),
+            UnaryOperation::Rsqrt => {
+                |element| divide_complex(Complex::new(T::one(), T::zero()), element.sqrt())
+            }
+            UnaryOperation::Expm1 => |element| element.exp() - Complex::new(T::one(), T::zero()),
+            UnaryOperation::Log1p => |element| (element + Complex::new(T::one(), T::zero())).ln(),
+            UnaryOperation::Logistic => |element| {
+                let one = Complex::new(T::one(), T::zero());
+                divide_complex(one, one + (-element).exp())
+            },
+            UnaryOperation::Sign => |element| evaluate_complex_sign(element),
+            _ => {
+                return Err(PyTypeError::new_err(format!(
+                    "The primitive `{}` is not supported for complex dtypes.",
+                    self.name()
+                )));
+            }
+        };
+        Ok(wrap_complex(array.mapv(complex_function).into()))
+    }
+}
+
+/// Return the complex number with the same angle and the magnitude 1, or 0 for 0.
+///
+/// This is the sign of a complex number, which is `z / abs(z)`. A NaN in either part returns NaN.
+fn evaluate_complex_sign<T: Float>(element: Complex<T>) -> Complex<T> {
+    let magnitude = element.norm();
+    if magnitude == T::zero() {
+        element
+    } else {
+        Complex::new(element.re / magnitude, element.im / magnitude)
     }
 }
 
@@ -733,5 +850,44 @@ mod tests {
         assert!((evaluate_digamma(1.0) + 0.577_215_664_901_532_9).abs() < 1e-14);
         assert!((evaluate_digamma(-2.5) - 1.103_156_640_645_243_3).abs() < 1e-12);
         assert_eq!(evaluate_digamma(f64::INFINITY), f64::INFINITY);
+    }
+
+    /// The `real` operation raises a `TypeError` for a real operand.
+    #[test]
+    fn real_part_rejects_real_operand() {
+        Python::initialize();
+        Python::attach(|py| {
+            let value = DynValue::F32(array![1.0f32].into_dyn().into());
+            let error = UnaryOperation::Real.evaluate(&value).unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+        });
+    }
+
+    /// The `conj` operation converts a real operand to a complex result.
+    #[test]
+    fn conjugate_converts_real_operand_to_complex() {
+        for (value, expected_dtype) in [
+            (DynValue::F32(array![1.5f32].into_dyn().into()), DType::C64),
+            (DynValue::F64(array![1.5f64].into_dyn().into()), DType::C128),
+        ] {
+            let result = UnaryOperation::Conj.evaluate(&value).unwrap();
+            assert_eq!(result.dtype(), expected_dtype);
+        }
+    }
+
+    /// An operation without a complex definition raises a `TypeError` for complex operands.
+    #[test]
+    fn erf_rejects_complex_operand() {
+        Python::initialize();
+        Python::attach(|py| {
+            let value = DynValue::C64(array![Complex::new(1.0f32, 2.0)].into_dyn().into());
+            let error = UnaryOperation::Erf.evaluate(&value).unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+            assert!(
+                error
+                    .to_string()
+                    .contains("not supported for complex dtypes")
+            );
+        });
     }
 }

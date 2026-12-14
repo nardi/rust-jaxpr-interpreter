@@ -11,11 +11,13 @@ mod arithmetic;
 mod binary;
 mod callback;
 mod clamp;
+mod complex;
 mod construction;
 mod control_flow;
 mod conversion;
 mod cumulative;
 mod dot_general;
+mod fft;
 mod higher_order;
 mod identity;
 mod indexing;
@@ -50,6 +52,7 @@ pub use control_flow::{Cond, Scan, While};
 pub use conversion::{BitcastConvertType, ConvertElementType};
 pub use cumulative::Cumulative;
 pub use dot_general::DotGeneral;
+pub use fft::Fft;
 pub use higher_order::{Call, CustomLinearSolve, PlatformIndex};
 pub use identity::Identity;
 pub use indexing::{Gather, Scatter};
@@ -77,6 +80,7 @@ pub enum Primitive {
     ArgReduction(ArgReduction),
     Cumulative(Cumulative),
     DotGeneral(DotGeneral),
+    Fft(Fft),
     Cholesky(Cholesky),
     Lu(Lu),
     Qr(Qr),
@@ -134,6 +138,9 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
     }
     if let Some(cumulative) = Cumulative::parse(name, parameters)? {
         return Ok(Primitive::Cumulative(cumulative));
+    }
+    if let Some(fft) = Fft::parse(name, parameters)? {
+        return Ok(Primitive::Fft(fft));
     }
     if let Some(identity) = Identity::parse(name) {
         return Ok(Primitive::Identity(identity));
@@ -214,6 +221,7 @@ impl Primitive {
             | Primitive::ArgReduction(_)
             | Primitive::Cumulative(_)
             | Primitive::DotGeneral(_)
+            | Primitive::Fft(_)
             | Primitive::Cholesky(_)
             | Primitive::HouseholderProduct(_)
             | Primitive::LuPivotsToPermutation(_)
@@ -258,7 +266,43 @@ impl Primitive {
     ///
     /// The output lifetime is generic because the outputs own their data, and `DynValue` is
     /// invariant over its lifetime parameter.
+    ///
+    /// The primitives that compute with floating-point arithmetic (see
+    /// `computes_half_in_single_precision`) evaluate half-precision operands in `float32`, and the
+    /// outputs return to the half-precision dtype. XLA on CPU does the same. The other primitives
+    /// move or compare elements, so they evaluate the half-precision values directly.
     pub fn evaluate<'r>(&self, inputs: &[DynValue]) -> PyResult<Vec<DynValue<'r>>> {
+        let half_dtype = inputs
+            .iter()
+            .map(DynValue::dtype)
+            .find(|dtype| dtype.is_half());
+        let Some(half_dtype) = half_dtype.filter(|_| self.computes_half_in_single_precision())
+        else {
+            return self.evaluate_directly(inputs);
+        };
+        let widened: Vec<DynValue> = inputs.iter().map(DynValue::widen_half).collect();
+        let outputs = self.evaluate_directly(&widened)?;
+        Ok(outputs
+            .into_iter()
+            .map(|output| output.narrow_to_half(half_dtype))
+            .collect())
+    }
+
+    /// Return whether the primitive evaluates half-precision operands in `float32`.
+    fn computes_half_in_single_precision(&self) -> bool {
+        matches!(
+            self,
+            Primitive::Unary(_)
+                | Primitive::Binary(_)
+                | Primitive::Reduction(_)
+                | Primitive::Cumulative(_)
+                | Primitive::Clamp(_)
+                | Primitive::ReducePrecision(_)
+        )
+    }
+
+    /// Evaluate the primitive on values of the dtypes that its implementation supports.
+    fn evaluate_directly<'r>(&self, inputs: &[DynValue]) -> PyResult<Vec<DynValue<'r>>> {
         match self {
             Primitive::Unary(operation) => {
                 Ok(vec![operation.evaluate(read_single_input(inputs)?)?])
@@ -290,6 +334,7 @@ impl Primitive {
                 };
                 Ok(vec![dot_general.evaluate(left, right)?])
             }
+            Primitive::Fft(fft) => Ok(vec![fft.evaluate(read_single_input(inputs)?)?]),
             Primitive::Qr(qr) => qr.evaluate(read_single_input(inputs)?),
             Primitive::Eigh(eigh) => eigh.evaluate(read_single_input(inputs)?),
             Primitive::Svd(svd) => svd.evaluate(read_single_input(inputs)?),

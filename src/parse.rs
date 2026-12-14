@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use numpy::PyArrayLikeDyn;
+use numpy::{PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn};
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     prelude::*,
@@ -25,11 +25,11 @@ macro_rules! define_py_dyn_array {
     ($($variant:ident: $element:ty, $name:literal, $kind:literal, $size:literal;)*) => {
         /// A NumPy array of one of the supported dtypes, read without a copy.
         ///
-        /// Each variant contains a `PyArrayLikeDyn` whose element type is the dtype of the NumPy
-        /// array.
+        /// Each variant contains a `PyReadonlyArrayDyn` whose element type is the dtype of the
+        /// NumPy array.
         #[derive(Debug)]
         pub enum PyDynArray<'py> {
-            $($variant(PyArrayLikeDyn<'py, $element>),)*
+            $($variant(PyReadonlyArrayDyn<'py, $element>),)*
         }
 
         impl PyDynArray<'_> {
@@ -46,7 +46,7 @@ macro_rules! define_py_dyn_array {
                 dtype: DType,
             ) -> PyResult<PyDynArray<'py>> {
                 match dtype {
-                    $(DType::$variant => Ok(PyDynArray::$variant(array_object.extract()?)),)*
+                    $(DType::$variant => Ok(PyDynArray::$variant(array_object.cast::<PyArrayDyn<$element>>()?.readonly())),)*
                 }
             }
         }

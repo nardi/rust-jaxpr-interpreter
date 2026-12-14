@@ -9,7 +9,7 @@ use pyo3::{PyResult, exceptions::PyTypeError, prelude::*, types::PyDict};
 use super::conversion::ConvertElementType;
 use super::create_invalid_parameter_error;
 use super::reduction::fold_chunked;
-use crate::dtype::{DType, DynValue};
+use crate::dtype::{DType, DynValue, create_unsupported_dtype_error};
 use crate::parse::parse_parameter;
 
 /// The extreme that an `ArgReduction` searches for.
@@ -95,6 +95,15 @@ impl ArgReduction {
             DynValue::U16(array) => find_extreme(array, axis, operation),
             DynValue::U32(array) => find_extreme(array, axis, operation),
             DynValue::U64(array) => find_extreme(array, axis, operation),
+            DynValue::F16(array) => find_extreme(array, axis, operation),
+            DynValue::BF16(array) => find_extreme(array, axis, operation),
+            DynValue::C64(_) | DynValue::C128(_) => {
+                let name = match operation {
+                    ArgOperation::Max => "argmax",
+                    ArgOperation::Min => "argmin",
+                };
+                return Err(create_unsupported_dtype_error(name, value));
+            }
             DynValue::F32(array) => find_extreme(array, axis, operation),
             DynValue::F64(array) => find_extreme(array, axis, operation),
         };

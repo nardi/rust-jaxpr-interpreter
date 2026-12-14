@@ -29,8 +29,8 @@ These guidelines apply to all Rust code in the crate:
 - Performance is a requirement. The main purpose of `oxijax` is a short time to the
   first result, without XLA compilation. The section [Performance
   targets](#performance-targets) describes the measurement.
-- The crate contains no trait objects. Alternatives are enums, and shared behavior is in
-  generic functions.
+- The crate defines no trait objects. Alternatives are enums, and shared behavior is in
+  generic functions. The only `dyn Trait` type is the transform from RustFFT.
 - The interpreter does not copy array data when a view is enough. Arguments from Python
   are read as views of the NumPy arrays. An output that the interpreter computed becomes
   a NumPy array without a copy.

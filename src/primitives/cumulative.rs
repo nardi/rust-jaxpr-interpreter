@@ -81,11 +81,11 @@ impl Cumulative {
         // Integer sums and products wrap around on overflow, as in XLA.
         match self.operation {
             CumulativeOperation::Sum => dispatch_cumulative!(name, value, {
-                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] =>
+                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, C64, C128] =>
                     |array| accumulate(array, axis, reverse, XlaArithmetic::xla_add),
             }),
             CumulativeOperation::Prod => dispatch_cumulative!(name, value, {
-                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] =>
+                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, C64, C128] =>
                     |array| accumulate(array, axis, reverse, XlaArithmetic::xla_mul),
             }),
             CumulativeOperation::Max => dispatch_cumulative!(name, value, {
