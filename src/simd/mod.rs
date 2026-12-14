@@ -9,6 +9,9 @@
 //! the loop body. A call from inside a loop would end the vectorization.
 
 pub mod math;
+pub mod threefry;
+
+pub use threefry::hash_pairs;
 
 use std::mem::MaybeUninit;
 
