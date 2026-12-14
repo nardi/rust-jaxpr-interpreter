@@ -16,6 +16,7 @@ mod cumulative;
 mod dot_general;
 mod higher_order;
 mod identity;
+mod indexing;
 mod lu;
 mod matrix;
 mod orthogonal;
@@ -47,6 +48,7 @@ pub use cumulative::Cumulative;
 pub use dot_general::DotGeneral;
 pub use higher_order::{Call, CustomLinearSolve, PlatformIndex};
 pub use identity::Identity;
+pub use indexing::{Gather, Scatter};
 pub use lu::{Lu, LuPivotsToPermutation};
 pub use orthogonal::{HouseholderProduct, Qr};
 pub use precision::ReducePrecision;
@@ -78,6 +80,8 @@ pub enum Primitive {
     Svd(Svd),
     LuPivotsToPermutation(LuPivotsToPermutation),
     TriangularSolve(TriangularSolve),
+    Gather(Gather),
+    Scatter(Scatter),
     Sort(Sort),
     TopK(TopK),
     ReducePrecision(ReducePrecision),
@@ -124,7 +128,11 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
     if let Some(identity) = Identity::parse(name) {
         return Ok(Primitive::Identity(identity));
     }
+    if let Some(scatter) = Scatter::parse(name, parameters)? {
+        return Ok(Primitive::Scatter(scatter));
+    }
     match name {
+        "gather" => Gather::parse(parameters).map(Primitive::Gather),
         "convert_element_type" => Ok(Primitive::ConvertElementType(ConvertElementType::parse(
             parameters,
         )?)),
@@ -194,6 +202,8 @@ impl Primitive {
             | Primitive::HouseholderProduct(_)
             | Primitive::LuPivotsToPermutation(_)
             | Primitive::TriangularSolve(_)
+            | Primitive::Gather(_)
+            | Primitive::Scatter(_)
             | Primitive::ReducePrecision(_)
             | Primitive::BroadcastInDim(_)
             | Primitive::Reshape(_)
@@ -275,6 +285,18 @@ impl Primitive {
                     return Err(input_count_error(2, inputs.len()));
                 };
                 Ok(vec![solve.evaluate(matrix, rhs)?])
+            }
+            Primitive::Gather(gather) => {
+                let [operand, indices] = inputs else {
+                    return Err(input_count_error(2, inputs.len()));
+                };
+                Ok(vec![gather.evaluate(operand, indices)?])
+            }
+            Primitive::Scatter(scatter) => {
+                let [operand, indices, updates] = inputs else {
+                    return Err(input_count_error(3, inputs.len()));
+                };
+                Ok(vec![scatter.evaluate(operand, indices, updates)?])
             }
             Primitive::Sort(sort) => sort.evaluate(inputs),
             Primitive::TopK(top_k) => top_k.evaluate(single_input(inputs)?),
