@@ -267,6 +267,63 @@ def measure_first_call() -> tuple[float, float]:
     return statistics.median(oxijax_times), statistics.median(jax_times)
 
 
+SOLVER_SCRIPT = """
+import sys, time
+import jax, jax.numpy as jnp
+import optimistix
+import oxijax as ojx
+jit = ojx.jit if sys.argv[1] == "oxijax" else jax.jit
+def residuals(y, args):
+    a, b = y
+    return jnp.tanh(jnp.sum(b)) - a, a**2 - jnp.sinh(b + 1)
+solver = optimistix.Newton(rtol=1e-8, atol=1e-8)
+def find_root(y0):
+    return optimistix.root_find(residuals, solver, y0).value
+with jax.enable_x64():
+    y0 = (jnp.array(0.0), jnp.zeros((2, 2)))
+    function = jit(find_root)
+    start = time.perf_counter()
+    jax.block_until_ready(function(y0))
+    first_call = time.perf_counter() - start
+    runs = []
+    for _ in range(21):
+        start = time.perf_counter()
+        for _ in range(20):
+            jax.block_until_ready(function(y0))
+        runs.append((time.perf_counter() - start) / 20)
+print(first_call, sorted(runs)[len(runs) // 2])
+"""
+"""A script that prints the time of the first call and the median time of a cached call
+of an Optimistix Newton solver. A new process runs it for each measurement, so that no
+trace or compilation is cached."""
+
+
+def run_solver_script(variant: str) -> tuple[float, float]:
+    """Return the first call time and the cached call time of the solver for `variant`."""
+    output = subprocess.run(
+        [sys.executable, "-c", SOLVER_SCRIPT, variant],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    first_call, cached_call = output.split()
+    return float(first_call), float(cached_call)
+
+
+def measure_solver_first_call() -> tuple[float, float]:
+    """Time the first call of an Optimistix Newton solver, including the trace."""
+    oxijax_times = [run_solver_script("oxijax")[0] for _ in range(3)]
+    jax_times = [run_solver_script("jax")[0] for _ in range(3)]
+    return statistics.median(oxijax_times), statistics.median(jax_times)
+
+
+def measure_solver_cached_call() -> tuple[float, float]:
+    """Time a cached call of an Optimistix Newton solver."""
+    oxijax_times = [run_solver_script("oxijax")[1] for _ in range(3)]
+    jax_times = [run_solver_script("jax")[1] for _ in range(3)]
+    return statistics.median(oxijax_times), statistics.median(jax_times)
+
+
 TARGETS = (
     Target("Cached call overhead, compared with `jax.jit`", 1.25, measure_call_overhead),
     Target("Time per equation on 4 values, compared with 1 us", 1.0, measure_equation_cost),
@@ -311,6 +368,17 @@ TARGETS = (
         measure_decompositions,
     ),
     Target("First call of 60 equations, compared with `jax.jit`", 0.2, measure_first_call),
+    Target(
+        "First call of an Optimistix Newton solver, compared with `jax.jit`",
+        0.5,
+        measure_solver_first_call,
+    ),
+    Target(
+        "Cached call of an Optimistix Newton solver, compared with `jax.jit`",
+        3.0,
+        measure_solver_cached_call,
+        enforced=False,
+    ),
 )
 """The targets that the script checks."""
 
