@@ -1,7 +1,8 @@
-//! The primitives that call a nested Jaxpr once, such as `jit` and `custom_jvp_call`.
+//! The primitives that call a nested Jaxpr once, such as `jit`, `closed_call` and
+//! `custom_jvp_call`.
 //!
-//! The interpreter only evaluates the primal computation, so `custom_jvp_call` evaluates its
-//! `call_jaxpr` and ignores the JVP rule.
+//! The interpreter only evaluates the primal computation, so `custom_jvp_call` and
+//! `custom_vjp_call` evaluate their `call_jaxpr` and ignore the derivative rules.
 
 use pyo3::{PyResult, exceptions::PyValueError, prelude::*, types::PyDict};
 
@@ -10,7 +11,7 @@ use super::create_input_count_error;
 use crate::dtype::DynValue;
 use crate::interpreter::evaluate_jaxpr;
 use crate::jaxpr::ClosedJaxpr;
-use crate::parse::{parse_closed_jaxpr, parse_closed_jaxpr_parameter};
+use crate::parse::{parse_closed_jaxpr, parse_jaxpr};
 
 /// A primitive that evaluates a nested Jaxpr on its inputs.
 #[derive(Debug)]
@@ -23,12 +24,20 @@ impl Call {
     /// Read the nested Jaxpr from the parameter that contains it for the primitive `name`.
     pub fn parse(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<Self> {
         let parameter_name = match name {
-            "jit" => "jaxpr",
+            "jit" | "remat2" | "composite" => "jaxpr",
             _ => "call_jaxpr",
         };
-        Ok(Call {
-            callee: parse_closed_jaxpr_parameter(parameters, parameter_name)?,
-        })
+        let callee = parameters.as_any().get_item(parameter_name)?;
+        // The Jaxpr of `remat2` has no constants and is not closed.
+        let callee = if callee.hasattr("consts")? {
+            parse_closed_jaxpr(&callee)?
+        } else {
+            ClosedJaxpr {
+                jaxpr: parse_jaxpr(&callee)?,
+                constants: Box::new([]),
+            }
+        };
+        Ok(Call { callee })
     }
 
     /// Return the number of outputs of the nested Jaxpr.

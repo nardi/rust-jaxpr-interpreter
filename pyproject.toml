@@ -29,6 +29,7 @@ dev = [
     "presmod==0.1.0",
     "equinox>=0.13",
     "optimistix>=0.0.10",
+    "diffrax>=0.7",
 ]
 
 [tool.maturin]

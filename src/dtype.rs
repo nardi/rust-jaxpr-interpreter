@@ -4,7 +4,7 @@
 //! array inside a `DynValue`. The primitive modules use them, so that each primitive states its
 //! supported dtypes in one place.
 
-use ndarray::{ArrayD, CowArray, IxDyn, Zip};
+use ndarray::{ArrayD, Axis, CowArray, IxDyn, Zip};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyArrayDyn};
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
@@ -192,6 +192,66 @@ impl DynValue<'_> {
         }
     }
 }
+
+/// Define the methods of `DynValue` that take apart or join the first axis, with one match arm for
+/// each dtype.
+macro_rules! define_first_axis_methods {
+    ($($variant:ident: $element:ty, $name:literal, $kind:literal, $size:literal;)*) => {
+        impl DynValue<'_> {
+            /// Return a view of the part at `index` along the first axis. The value must have at
+            /// least one axis, and `index` must be smaller than the size of this axis.
+            pub fn index_first_axis(&self, index: usize) -> DynValue<'_> {
+                match self {
+                    $(DynValue::$variant(array) => {
+                        DynValue::$variant(array.index_axis(Axis(0), index).into())
+                    })*
+                }
+            }
+
+            /// Join values of the dtype `dtype` and the shape `element_shape` along a new first
+            /// axis. The list can be empty. A value with another dtype or shape raises an error.
+            pub fn stack_first_axis<'b>(
+                values: &[DynValue],
+                dtype: DType,
+                element_shape: &[usize],
+            ) -> PyResult<DynValue<'b>> {
+                match dtype {
+                    $(DType::$variant => {
+                        let mut views = Vec::with_capacity(values.len());
+                        for value in values {
+                            match value {
+                                DynValue::$variant(array) if array.shape() == element_shape => {
+                                    views.push(array.view());
+                                }
+                                other => {
+                                    return Err(PyTypeError::new_err(format!(
+                                        "Cannot stack a value of dtype `{}` and shape {:?} \
+                                         with the dtype `{}` and shape {element_shape:?}.",
+                                        other.dtype().name(),
+                                        other.shape(),
+                                        $name
+                                    )));
+                                }
+                            }
+                        }
+                        let stacked = if views.is_empty() {
+                            let mut shape = vec![0];
+                            shape.extend_from_slice(element_shape);
+                            ArrayD::<$element>::from_shape_vec(IxDyn(&shape), Vec::new())
+                                .expect("An array with no elements has the shape.")
+                        } else {
+                            ndarray::stack(Axis(0), &views)
+                                .expect("The views have the same shape.")
+                        };
+                        Ok(DynValue::$variant(stacked.into()))
+                    })*
+                }
+            }
+        }
+    };
+}
+
+with_dtypes!(define_first_axis_methods);
 
 /// Read the single element of a scalar (one-element) array.
 ///
@@ -709,6 +769,43 @@ mod tests {
         Python::attach(|py| {
             let error = broadcast_shapes("add", &[2], &[3]).unwrap_err();
             assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+
+    /// `stack_first_axis` joins values along a new first axis, and an index selects them again, for
+    /// each dtype.
+    #[test]
+    fn stack_first_axis_and_index_first_axis_support_every_dtype() {
+        macro_rules! check_all {
+            ($($variant:ident: $element:ty, $name:literal, $kind:literal, $size:literal;)*) => {
+                $(
+                    let pair = || DynValue::$variant(ArrayD::<$element>::default(vec![2]).into());
+                    let stacked = DynValue::stack_first_axis(&[pair(), pair()], DType::$variant, &[2])
+                        .unwrap();
+                    assert_eq!(stacked.shape(), &[2, 2]);
+                    assert_eq!(stacked.index_first_axis(1).shape(), &[2]);
+
+                    // A stack of no values is an array with a first axis of length zero.
+                    let empty = DynValue::stack_first_axis(&[], DType::$variant, &[3]).unwrap();
+                    assert_eq!(empty.shape(), &[0, 3]);
+
+                    // A value with another shape is rejected.
+                    let single = DynValue::$variant(ArrayD::<$element>::default(vec![1]).into());
+                    assert!(DynValue::stack_first_axis(&[single], DType::$variant, &[2]).is_err());
+                )*
+            };
+        }
+        with_dtypes!(check_all);
+    }
+
+    /// `stack_first_axis` raises a `TypeError` for a value with another dtype.
+    #[test]
+    fn stack_first_axis_rejects_a_value_with_another_dtype() {
+        Python::initialize();
+        Python::attach(|py| {
+            let other_dtype = [DynValue::I32(array![1, 2].into_dyn().into())];
+            let error = DynValue::stack_first_axis(&other_dtype, DType::F32, &[2]).unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
         });
     }
 }
