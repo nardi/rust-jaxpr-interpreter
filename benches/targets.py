@@ -99,6 +99,24 @@ def measure_elementwise() -> tuple[float, float]:
     return measure_median(lambda: oxijax_function(x), 5), measure_median(evaluate_numpy, 5)
 
 
+def measure_shape_primitives() -> tuple[float, float]:
+    """Time a transpose, a strided slice, a concatenation and a padding of a 1024 by 1024
+    `float32` matrix."""
+    x = np.random.default_rng(0).random((1024, 1024), dtype=np.float32)
+
+    def reshape_with_jax(x: jax.Array) -> jax.Array:
+        y = jnp.transpose(x)[::2, 1:]
+        return jnp.pad(jnp.concatenate([y, y], axis=0), ((1, 1), (2, 0)))
+
+    def reshape_with_numpy() -> np.ndarray:
+        # Each step creates a contiguous copy, as the primitives of oxijax do.
+        y = np.ascontiguousarray(np.ascontiguousarray(x.T)[::2, 1:])
+        return np.pad(np.concatenate([y, y], axis=0), ((1, 1), (2, 0)))
+
+    oxijax_function = ojx.jit(reshape_with_jax)
+    return measure_median(lambda: oxijax_function(x), 5), measure_median(reshape_with_numpy, 5)
+
+
 FIRST_CALL_SCRIPT = """
 import sys, time
 import numpy as np
@@ -146,6 +164,11 @@ TARGETS = (
         1.5,
         measure_elementwise,
         enforced=False,
+    ),
+    Target(
+        "Transpose, slice, concatenate and pad of 10^6 values, compared with NumPy",
+        1.5,
+        measure_shape_primitives,
     ),
     Target("First call of 60 equations, compared with `jax.jit`", 0.2, measure_first_call),
 )
