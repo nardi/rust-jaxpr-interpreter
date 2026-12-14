@@ -227,6 +227,40 @@ def measure_fourier_transforms() -> tuple[float, float]:
     )
 
 
+def measure_convolutional_network() -> tuple[float, float]:
+    """Time the loss and the gradient of a network with two convolutions, a maximum pooling and
+    an average pooling on 8 images of 32 by 32 pixels, in single precision."""
+    rng = np.random.default_rng(0)
+    images = rng.normal(size=(8, 3, 32, 32)).astype(np.float32)
+    first_kernel = (0.1 * rng.normal(size=(16, 3, 3, 3))).astype(np.float32)
+    second_kernel = (0.1 * rng.normal(size=(32, 16, 3, 3))).astype(np.float32)
+
+    def loss(first_kernel, second_kernel, images):
+        dimension_numbers = ("NCHW", "OIHW", "NCHW")
+        hidden = jax.lax.conv_general_dilated(
+            images, first_kernel, (1, 1), "SAME", dimension_numbers=dimension_numbers
+        )
+        hidden = jax.lax.reduce_window(
+            jax.nn.relu(hidden), -jnp.inf, jax.lax.max, (1, 1, 2, 2), (1, 1, 2, 2), "VALID"
+        )
+        hidden = jax.lax.conv_general_dilated(
+            hidden, second_kernel, (1, 1), "SAME", dimension_numbers=dimension_numbers
+        )
+        hidden = jax.lax.reduce_window(
+            jax.nn.relu(hidden), 0.0, jax.lax.add, (1, 1, 4, 4), (1, 1, 4, 4), "VALID"
+        )
+        return jnp.mean(hidden**2)
+
+    value_and_gradient = jax.value_and_grad(loss, argnums=(0, 1))
+    arguments = (first_kernel, second_kernel, images)
+    oxijax_function = ojx.jit(value_and_gradient)
+    jax_function = jax.jit(value_and_gradient)
+    return (
+        measure_median(lambda: oxijax_function(*arguments), 5),
+        measure_median(lambda: jax.block_until_ready(jax_function(*arguments)), 5),
+    )
+
+
 def measure_matrix_product() -> tuple[float, float]:
     """Time the product of two 512 by 512 `float64` matrices."""
     rng = np.random.default_rng(0)
@@ -415,6 +449,11 @@ TARGETS = (
         "Complex, real and two-dimensional transforms, compared with `jax.jit`",
         2.0,
         measure_fourier_transforms,
+    ),
+    Target(
+        "Loss and gradient of a small convolutional network, compared with `jax.jit`",
+        4.0,
+        measure_convolutional_network,
     ),
     Target("First call of 60 equations, compared with `jax.jit`", 0.2, measure_first_call),
     Target(

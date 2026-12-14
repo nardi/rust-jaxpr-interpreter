@@ -203,6 +203,20 @@ arrays.
 - The `fft` primitive for all four FFT types (`FFT`, `IFFT`, `RFFT` and `IRFFT`), over
   one or more trailing axes of any length, using
   [RustFFT](https://github.com/ejmahler/RustFFT).
+- Windowed primitives: `reduce_window_sum`, `reduce_window_max`, `reduce_window_min`,
+  `select_and_scatter_add` and `select_and_gather_add`, with padding, strides and
+  dilations. They are the primitives of pooling layers and of their derivatives. The
+  `select_and_scatter_add` and `select_and_gather_add` primitives support `float16`,
+  `bfloat16`, `float32` and `float64`.
+- The `conv_general_dilated` primitive for all dtypes except `bool`, with any dimension
+  numbers, window strides, padding, `lhs_dilation`, `rhs_dilation`,
+  `feature_group_count`, `batch_group_count` and `preferred_element_type`. The
+  evaluation copies the input patches into a matrix and multiplies it with the kernel,
+  so it uses the `dot_general` implementation. Equinox convolution and pooling layers
+  run, also with `eqx.filter_value_and_grad`.
+- The `reduce` and `reduce_window` primitives with a custom computation, for example
+  from `jax.lax.reduce` with several operands. They evaluate the nested Jaxpr once for
+  each element, so they are slower than the primitives with a fixed operation.
 - Libraries that run: the Optimistix solvers `Newton`, `BFGS` and
   `LevenbergMarquardt`, and the Diffrax solver `Tsit5` with a constant or an adaptive
   step size.
@@ -223,6 +237,10 @@ arrays.
   `sin`, `cos` and `tan`, arguments with a magnitude above 8192 (`float32`) or 1048576
   (`float64`) use the C library. The kernels use the widest vector instruction set
   that the CPU supports, selected at run time.
+- The `conv_general_dilated` primitive raises `ValueError` if `feature_group_count` and
+  `batch_group_count` are both larger than 1. JAX also rejects this case. The loss and
+  gradient of a small convolutional network take about 3 times as long as with
+  `jax.jit`.
 - The signs of the vectors that `qr`, `eigh` and `svd` return can differ from the XLA
   results. The products `Q R`, `U S V^T` and `V diag(w) V^T` are equal up to rounding
   errors. The `cholesky` primitive returns NaN for a matrix that is not positive
