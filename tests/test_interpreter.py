@@ -90,15 +90,15 @@ class TestPreparedJaxpr:
 
         The outputs are NumPy arrays, and an unsupported primitive does not raise.
         """
-        x = np.ones(3, dtype=np.float32)
-        prepared_jaxpr = PreparedJaxpr(jax.make_jaxpr(lambda x: x + jnp.arange(3.0))(x))
+        x = np.ones(4, dtype=np.float32)
+        prepared_jaxpr = PreparedJaxpr(jax.make_jaxpr(lambda x: jnp.abs(jnp.fft.rfft(x)))(x))
         config.reference_evaluation = True
         try:
             y = prepared_jaxpr.evaluate(x)
         finally:
             config.reference_evaluation = False
         assert isinstance(y[0], np.ndarray)
-        np.testing.assert_allclose(y[0], [1.0, 2.0, 3.0])
+        np.testing.assert_allclose(y[0], [4.0, 0.0, 0.0], atol=1e-6)
 
 
 class TestErrors:
@@ -122,6 +122,6 @@ class TestErrors:
     def test_unsupported_primitive(self) -> None:
         """A Jaxpr with an unsupported primitive raises `NotImplementedError`."""
         x = np.ones(3, dtype=np.float32)
-        closed_jaxpr = jax.make_jaxpr(lambda x: x + jnp.arange(3.0))(x)
-        with pytest.raises(NotImplementedError, match="`iota`"):
+        closed_jaxpr = jax.make_jaxpr(lambda x: jnp.fft.rfft(x))(x)
+        with pytest.raises(NotImplementedError, match="`fft`"):
             eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, x)
