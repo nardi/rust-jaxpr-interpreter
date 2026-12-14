@@ -28,11 +28,13 @@ mod matrix;
 mod orthogonal;
 mod precision;
 mod random;
+mod random_gamma;
 mod reduction;
 mod selection;
 mod shape;
 mod slicing;
 mod sorting;
+mod special;
 mod spectral;
 mod triangular;
 mod unary;
@@ -65,11 +67,13 @@ pub use lu::{Lu, LuPivotsToPermutation};
 pub use orthogonal::{HouseholderProduct, Qr};
 pub use precision::ReducePrecision;
 pub use random::{Iota2x32Shape, Threefry2x32};
+pub use random_gamma::RandomGamma;
 pub use reduction::Reduction;
 pub use selection::SelectN;
 pub use shape::{BroadcastInDim, Reshape, Reverse, Squeeze, Tile, Transpose};
 pub use slicing::{DynamicSlice, DynamicUpdateSlice, Split, StaticSlice};
 pub use sorting::{Sort, TopK};
+pub use special::RegularizedIncompleteBeta;
 pub use spectral::{Eigh, Svd};
 pub use triangular::{Cholesky, TriangularSolve};
 pub use unary::UnaryOperation;
@@ -122,6 +126,7 @@ pub enum Primitive {
     Iota(Iota),
     SelectN(SelectN),
     Clamp(Clamp),
+    RegularizedIncompleteBeta(RegularizedIncompleteBeta),
     Identity(Identity),
     While(While),
     Cond(Cond),
@@ -132,6 +137,7 @@ pub enum Primitive {
     PlatformIndex(PlatformIndex),
     Threefry2x32(Threefry2x32),
     Iota2x32Shape(Iota2x32Shape),
+    RandomGamma(RandomGamma),
 }
 
 /// Map a JAX primitive name and its parameters to a `Primitive`.
@@ -214,8 +220,12 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         "iota" => Ok(Primitive::Iota(Iota::parse(parameters)?)),
         "threefry2x32" => Ok(Primitive::Threefry2x32(Threefry2x32)),
         "iota_2x32_shape" => Ok(Primitive::Iota2x32Shape(Iota2x32Shape::parse(parameters)?)),
+        "random_gamma" => Ok(Primitive::RandomGamma(RandomGamma::parse(parameters)?)),
         "select_n" => Ok(Primitive::SelectN(SelectN)),
         "clamp" => Ok(Primitive::Clamp(Clamp)),
+        "regularized_incomplete_beta" => Ok(Primitive::RegularizedIncompleteBeta(
+            RegularizedIncompleteBeta,
+        )),
         // JAX emits `add_any` when it accumulates gradients. The interpreter evaluates it as
         // `add`, so the error messages for it name `add`.
         "add_any" => Ok(Primitive::Binary(BinaryOperation::Add)),
@@ -273,7 +283,8 @@ impl Primitive {
             | Primitive::Pad(_)
             | Primitive::Iota(_)
             | Primitive::SelectN(_)
-            | Primitive::Clamp(_) => 1,
+            | Primitive::Clamp(_)
+            | Primitive::RegularizedIncompleteBeta(_) => 1,
             Primitive::Split(split) => split.output_count(),
             Primitive::Sort(_) => input_count,
             Primitive::CustomReduction(reduction) => reduction.output_count(),
@@ -290,6 +301,7 @@ impl Primitive {
             Primitive::Call(call) => call.output_count(),
             Primitive::CustomLinearSolve(solve) => solve.output_count(),
             Primitive::PlatformIndex(_) => 1,
+            Primitive::RandomGamma(_) => 1,
             Primitive::Threefry2x32(_) | Primitive::Iota2x32Shape(_) => 2,
         }
     }
@@ -332,6 +344,7 @@ impl Primitive {
                 | Primitive::SelectAndScatterAdd(_)
                 | Primitive::SelectAndGatherAdd(_)
                 | Primitive::Clamp(_)
+                | Primitive::RegularizedIncompleteBeta(_)
                 | Primitive::ReducePrecision(_)
         )
     }
@@ -462,6 +475,12 @@ impl Primitive {
                 };
                 Ok(vec![clamp.evaluate(lower, value, upper)?])
             }
+            Primitive::RegularizedIncompleteBeta(beta) => {
+                let [a, b, x] = inputs else {
+                    return Err(create_input_count_error(3, inputs.len()));
+                };
+                Ok(vec![beta.evaluate(a, b, x)?])
+            }
             Primitive::Identity(identity) => identity.evaluate(inputs),
             Primitive::While(while_loop) => while_loop.evaluate(inputs),
             Primitive::Cond(cond) => cond.evaluate(inputs),
@@ -472,6 +491,7 @@ impl Primitive {
             Primitive::PlatformIndex(platform) => Ok(vec![platform.evaluate()]),
             Primitive::Threefry2x32(hash) => hash.evaluate(inputs),
             Primitive::Iota2x32Shape(counters) => counters.evaluate(inputs),
+            Primitive::RandomGamma(gamma) => gamma.evaluate(inputs),
         }
     }
 }
@@ -545,14 +565,15 @@ mod tests {
         }
     }
 
-    /// A convolution or a select-and-window primitive raises a `ValueError` if the equation has
-    /// another input count than two.
+    /// A convolution, a select-and-window primitive or `regularized_incomplete_beta` raises a
+    /// `ValueError` if the equation has the wrong input count.
     #[test]
     fn evaluate_checks_the_input_count_of_convolution_and_selection() {
         Python::initialize();
         Python::attach(|py| {
             let value = DynValue::F32(array![[[1.0f32]]].into_dyn().into());
             let cases = [
+                ("regularized_incomplete_beta", "{}"),
                 (
                     "conv_general_dilated",
                     "{'dimension_numbers': ((0, 1, 2), (0, 1, 2), (0, 1, 2)),\

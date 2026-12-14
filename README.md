@@ -217,6 +217,14 @@ arrays.
 - The `reduce` and `reduce_window` primitives with a custom computation, for example
   from `jax.lax.reduce` with several operands. They evaluate the nested Jaxpr once for
   each element, so they are slower than the primitives with a fixed operation.
+- Special functions: `igamma`, `igammac`, `igamma_grad_a`, `bessel_i0e`, `bessel_i1e`,
+  `zeta`, `polygamma` and `regularized_incomplete_beta`, for `float16`, `bfloat16`,
+  `float32` and `float64`. The gradients of `igamma` and `regularized_incomplete_beta`
+  are supported.
+- The `random_gamma` primitive, which `jax.random.gamma`, `jax.random.loggamma`,
+  `jax.random.dirichlet` and `jax.random.beta` call. The samples are identical to the
+  samples from JAX for both settings of `jax_threefry_partitionable`, up to the rounding
+  of the transcendental functions. The gradient with respect to the shape is supported.
 - The tests also evaluate solvers from other libraries. These are the Optimistix solvers
   `Newton`, `BFGS` and `LevenbergMarquardt`, and the Diffrax solver `Tsit5` with a
   constant or an adaptive step size.
@@ -241,6 +249,11 @@ arrays.
   `batch_group_count` are both larger than 1. JAX also rejects this case. `jax.jit`
   needs about one third of the time of oxijax for the loss and gradient of a small
   convolutional network.
+- The special functions compute in double precision and round the result to the dtype of
+  the operands. In `float32`, the relative error of XLA is up to 1e-4 for `igamma`, 2e-3
+  for `igammac` and 2e-2 for `regularized_incomplete_beta`. The oxijax results differ
+  from the exact values by less than 1e-6. For a shape of zero, `igamma` returns 1 for a
+  positive argument, and XLA returns NaN if the argument is at most 1.
 - The signs of the vectors that `qr`, `eigh` and `svd` return can differ from the XLA
   results. The products `Q R`, `U S V^T` and `V diag(w) V^T` are equal up to rounding
   errors. The `cholesky` primitive returns NaN for a matrix that is not positive

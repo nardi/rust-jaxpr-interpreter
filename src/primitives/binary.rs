@@ -9,6 +9,7 @@ use num_traits::{AsPrimitive, Float};
 use pyo3::PyResult;
 
 use super::arithmetic::{XlaArithmetic, XlaNextAfter, XlaShift};
+use super::special::{evaluate_pair_in_double, igamma, igamma_grad_a, igammac, polygamma, zeta};
 use crate::dtype::{
     DynValue, broadcast_zip, create_unsupported_dtypes_error, dispatch_elementwise_binary,
     dispatch_elementwise_binary_into,
@@ -56,6 +57,16 @@ pub enum BinaryOperation {
     /// The `shift_right_logical` primitive, which shifts integers to the right and fills with zero
     /// bits.
     ShiftRightLogical,
+    /// The `igamma` primitive, the regularized lower incomplete gamma function.
+    Igamma,
+    /// The `igammac` primitive, the regularized upper incomplete gamma function.
+    Igammac,
+    /// The `igamma_grad_a` primitive, the derivative of `igamma` with respect to its shape.
+    IgammaGradA,
+    /// The `zeta` primitive, the Hurwitz zeta function.
+    Zeta,
+    /// The `polygamma` primitive, the derivative of the digamma function of a given order.
+    Polygamma,
 }
 
 impl BinaryOperation {
@@ -85,6 +96,11 @@ impl BinaryOperation {
             "shift_left" => Some(BinaryOperation::ShiftLeft),
             "shift_right_arithmetic" => Some(BinaryOperation::ShiftRightArithmetic),
             "shift_right_logical" => Some(BinaryOperation::ShiftRightLogical),
+            "igamma" => Some(BinaryOperation::Igamma),
+            "igammac" => Some(BinaryOperation::Igammac),
+            "igamma_grad_a" => Some(BinaryOperation::IgammaGradA),
+            "zeta" => Some(BinaryOperation::Zeta),
+            "polygamma" => Some(BinaryOperation::Polygamma),
             _ => None,
         }
     }
@@ -115,6 +131,11 @@ impl BinaryOperation {
             BinaryOperation::ShiftLeft => "shift_left",
             BinaryOperation::ShiftRightArithmetic => "shift_right_arithmetic",
             BinaryOperation::ShiftRightLogical => "shift_right_logical",
+            BinaryOperation::Igamma => "igamma",
+            BinaryOperation::Igammac => "igammac",
+            BinaryOperation::IgammaGradA => "igamma_grad_a",
+            BinaryOperation::Zeta => "zeta",
+            BinaryOperation::Polygamma => "polygamma",
         }
     }
 
@@ -208,6 +229,22 @@ impl BinaryOperation {
             }
             BinaryOperation::ShiftRightLogical => dispatch_elementwise_binary!(name, left, right, {
                 [I8, I16, I32, I64, U8, U16, U32, U64] => |a, b| a.xla_shift_right_logical(b),
+            }),
+            // The special functions compute in double precision and round the result.
+            BinaryOperation::Igamma => dispatch_elementwise_binary!(name, left, right, {
+                [F32, F64] => |a, b| evaluate_pair_in_double(igamma, a, b),
+            }),
+            BinaryOperation::Igammac => dispatch_elementwise_binary!(name, left, right, {
+                [F32, F64] => |a, b| evaluate_pair_in_double(igammac, a, b),
+            }),
+            BinaryOperation::IgammaGradA => dispatch_elementwise_binary!(name, left, right, {
+                [F32, F64] => |a, b| evaluate_pair_in_double(igamma_grad_a, a, b),
+            }),
+            BinaryOperation::Zeta => dispatch_elementwise_binary!(name, left, right, {
+                [F32, F64] => |a, b| evaluate_pair_in_double(zeta, a, b),
+            }),
+            BinaryOperation::Polygamma => dispatch_elementwise_binary!(name, left, right, {
+                [F32, F64] => |a, b| evaluate_pair_in_double(polygamma, a, b),
             }),
         }
     }
