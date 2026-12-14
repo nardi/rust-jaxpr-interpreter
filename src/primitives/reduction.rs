@@ -142,7 +142,7 @@ macro_rules! dispatch_elementwise_reduction {
     };
 }
 
-use dispatch_elementwise_reduction;
+pub(super) use dispatch_elementwise_reduction;
 
 /// Return the integer with all bits set, which is the identity of a bitwise and. For a signed type
 /// this is -1, and `Bounded::max_value` would be wrong.

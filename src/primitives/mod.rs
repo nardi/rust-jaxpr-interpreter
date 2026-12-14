@@ -13,7 +13,9 @@ mod clamp;
 mod construction;
 mod control_flow;
 mod conversion;
+mod convolution;
 mod cumulative;
+mod custom_reduction;
 mod dot_general;
 mod fft;
 mod higher_order;
@@ -32,6 +34,7 @@ mod sorting;
 mod spectral;
 mod triangular;
 mod unary;
+mod window;
 
 use pyo3::{
     exceptions::{PyNotImplementedError, PyValueError},
@@ -48,7 +51,9 @@ pub use clamp::Clamp;
 pub use construction::{Concatenate, Iota, Pad};
 pub use control_flow::{Cond, Scan, While};
 pub use conversion::{BitcastConvertType, ConvertElementType};
+pub use convolution::Convolution;
 pub use cumulative::Cumulative;
+pub use custom_reduction::{CustomReduction, CustomWindowReduction};
 pub use dot_general::DotGeneral;
 pub use fft::Fft;
 pub use higher_order::{Call, CustomLinearSolve, PlatformIndex};
@@ -66,6 +71,7 @@ pub use sorting::{Sort, TopK};
 pub use spectral::{Eigh, Svd};
 pub use triangular::{Cholesky, TriangularSolve};
 pub use unary::UnaryOperation;
+pub use window::{ReduceWindow, SelectAndGatherAdd, SelectAndScatterAdd};
 
 /// A primitive with its parameters.
 #[derive(Debug)]
@@ -78,6 +84,12 @@ pub enum Primitive {
     ArgReduction(ArgReduction),
     Cumulative(Cumulative),
     DotGeneral(DotGeneral),
+    Convolution(Convolution),
+    ReduceWindow(ReduceWindow),
+    CustomReduction(CustomReduction),
+    CustomWindowReduction(CustomWindowReduction),
+    SelectAndScatterAdd(SelectAndScatterAdd),
+    SelectAndGatherAdd(SelectAndGatherAdd),
     Fft(Fft),
     Cholesky(Cholesky),
     Lu(Lu),
@@ -136,6 +148,9 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
     if let Some(cumulative) = Cumulative::parse(name, parameters)? {
         return Ok(Primitive::Cumulative(cumulative));
     }
+    if let Some(reduction) = ReduceWindow::parse(name, parameters)? {
+        return Ok(Primitive::ReduceWindow(reduction));
+    }
     if let Some(fft) = Fft::parse(name, parameters)? {
         return Ok(Primitive::Fft(fft));
     }
@@ -167,6 +182,17 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         "cholesky" => Ok(Primitive::Cholesky(Cholesky)),
         "triangular_solve" => TriangularSolve::parse(parameters).map(Primitive::TriangularSolve),
         "dot_general" => DotGeneral::parse(parameters).map(Primitive::DotGeneral),
+        "reduce" => CustomReduction::parse(parameters).map(Primitive::CustomReduction),
+        "reduce_window" => {
+            CustomWindowReduction::parse(parameters).map(Primitive::CustomWindowReduction)
+        }
+        "conv_general_dilated" => Convolution::parse(parameters).map(Primitive::Convolution),
+        "select_and_scatter_add" => {
+            SelectAndScatterAdd::parse(parameters).map(Primitive::SelectAndScatterAdd)
+        }
+        "select_and_gather_add" => {
+            SelectAndGatherAdd::parse(parameters).map(Primitive::SelectAndGatherAdd)
+        }
         "sort" => Ok(Primitive::Sort(Sort::parse(parameters)?)),
         "top_k" => Ok(Primitive::TopK(TopK::parse(parameters)?)),
         "reduce_precision" => ReducePrecision::parse(parameters).map(Primitive::ReducePrecision),
@@ -217,6 +243,10 @@ impl Primitive {
             | Primitive::ArgReduction(_)
             | Primitive::Cumulative(_)
             | Primitive::DotGeneral(_)
+            | Primitive::Convolution(_)
+            | Primitive::ReduceWindow(_)
+            | Primitive::SelectAndScatterAdd(_)
+            | Primitive::SelectAndGatherAdd(_)
             | Primitive::Fft(_)
             | Primitive::Cholesky(_)
             | Primitive::HouseholderProduct(_)
@@ -241,6 +271,8 @@ impl Primitive {
             | Primitive::Clamp(_) => 1,
             Primitive::Split(split) => split.output_count(),
             Primitive::Sort(_) => input_count,
+            Primitive::CustomReduction(reduction) => reduction.output_count(),
+            Primitive::CustomWindowReduction(reduction) => reduction.output_count(),
             Primitive::TopK(_) => 2,
             Primitive::Lu(_) => 3,
             Primitive::Qr(_) | Primitive::Eigh(_) => 2,
@@ -291,6 +323,9 @@ impl Primitive {
                 | Primitive::Binary(_)
                 | Primitive::Reduction(_)
                 | Primitive::Cumulative(_)
+                | Primitive::ReduceWindow(_)
+                | Primitive::SelectAndScatterAdd(_)
+                | Primitive::SelectAndGatherAdd(_)
                 | Primitive::Clamp(_)
                 | Primitive::ReducePrecision(_)
         )
@@ -324,6 +359,29 @@ impl Primitive {
                     return Err(input_count_error(2, inputs.len()));
                 };
                 Ok(vec![dot_general.evaluate(left, right)?])
+            }
+            Primitive::Convolution(convolution) => {
+                let [lhs, rhs] = inputs else {
+                    return Err(input_count_error(2, inputs.len()));
+                };
+                Ok(vec![convolution.evaluate(lhs, rhs)?])
+            }
+            Primitive::ReduceWindow(reduction) => {
+                Ok(vec![reduction.evaluate(single_input(inputs)?)?])
+            }
+            Primitive::CustomReduction(reduction) => reduction.evaluate(inputs),
+            Primitive::CustomWindowReduction(reduction) => reduction.evaluate(inputs),
+            Primitive::SelectAndScatterAdd(scatter) => {
+                let [source, operand] = inputs else {
+                    return Err(input_count_error(2, inputs.len()));
+                };
+                Ok(vec![scatter.evaluate(source, operand)?])
+            }
+            Primitive::SelectAndGatherAdd(gather) => {
+                let [tangents, operand] = inputs else {
+                    return Err(input_count_error(2, inputs.len()));
+                };
+                Ok(vec![gather.evaluate(tangents, operand)?])
             }
             Primitive::Fft(fft) => Ok(vec![fft.evaluate(single_input(inputs)?)?]),
             Primitive::Qr(qr) => qr.evaluate(single_input(inputs)?),
@@ -471,6 +529,49 @@ mod tests {
             let error = primitive.evaluate(&[value.view()]).unwrap_err();
             Python::attach(|py| assert!(error.is_instance_of::<PyValueError>(py)));
         }
+    }
+
+    /// A convolution or a select-and-window primitive raises a `ValueError` if the equation has
+    /// another input count than two.
+    #[test]
+    fn evaluate_checks_the_input_count_of_convolution_and_selection() {
+        Python::initialize();
+        Python::attach(|py| {
+            let value = DynValue::F32(array![[[1.0f32]]].into_dyn().into());
+            let cases = [
+                (
+                    "conv_general_dilated",
+                    "{'dimension_numbers': ((0, 1, 2), (0, 1, 2), (0, 1, 2)),\
+                     'window_strides': (1,), 'padding': ((0, 0),), 'lhs_dilation': (1,),\
+                     'rhs_dilation': (1,), 'feature_group_count': 1, 'batch_group_count': 1,\
+                     'preferred_element_type': None}",
+                ),
+                (
+                    "select_and_scatter_add",
+                    "{'select_prim': __import__('types').SimpleNamespace(name='ge'),\
+                     'window_dimensions': (1, 1, 1), 'window_strides': (1, 1, 1),\
+                     'padding': ((0, 0), (0, 0), (0, 0))}",
+                ),
+                (
+                    "select_and_gather_add",
+                    "{'select_prim': __import__('types').SimpleNamespace(name='ge'),\
+                     'window_dimensions': (1, 1, 1), 'window_strides': (1, 1, 1),\
+                     'padding': ((0, 0), (0, 0), (0, 0)), 'base_dilation': (1, 1, 1),\
+                     'window_dilation': (1, 1, 1)}",
+                ),
+            ];
+            for (name, source) in cases {
+                let source = std::ffi::CString::new(source).unwrap();
+                let parameters = py
+                    .eval(source.as_c_str(), None, None)
+                    .unwrap()
+                    .cast_into::<PyDict>()
+                    .unwrap();
+                let primitive = parse_primitive(name, &parameters).unwrap();
+                let error = primitive.evaluate(&[value.view()]).unwrap_err();
+                assert!(error.is_instance_of::<PyValueError>(py));
+            }
+        });
     }
 
     /// The `parse_primitive` function reads the target dtype of `convert_element_type`.

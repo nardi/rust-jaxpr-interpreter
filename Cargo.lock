@@ -666,6 +666,7 @@ dependencies = [
  "numpy",
  "pulp",
  "pyo3",
+ "rayon",
  "rustfft",
 ]
 
