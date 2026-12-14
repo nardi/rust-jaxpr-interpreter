@@ -6,12 +6,23 @@ The arguments are the same as for `jax.core.eval_jaxpr`, so a Jaxpr from
 
 import jax
 import jax.core
+import jax.extend.core
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from oxijax.config import config
 from oxijax.interpreter import PreparedJaxpr, eval_jaxpr
+
+unsupported_primitive = jax.extend.core.Primitive("unsupported_example")
+unsupported_primitive.def_impl(lambda x: x + 1)
+unsupported_primitive.def_abstract_eval(lambda x: jax.core.ShapedArray(x.shape, x.dtype))
+
+
+def apply_unsupported_primitive(x: jax.Array) -> jax.Array:
+    """Return `x` after a custom primitive named `unsupported_example`, which oxijax does not
+    define. It has an abstract evaluation, a reference implementation and no lowering."""
+    return unsupported_primitive.bind(x)
 
 
 def scale_and_shift(x: jax.Array) -> jax.Array:
@@ -122,6 +133,6 @@ class TestErrors:
     def test_unsupported_primitive(self) -> None:
         """A Jaxpr with an unsupported primitive raises `NotImplementedError`."""
         x = np.ones(3, dtype=np.float32)
-        closed_jaxpr = jax.make_jaxpr(lambda x: jnp.fft.rfft(x))(x)
-        with pytest.raises(NotImplementedError, match="`fft`"):
+        closed_jaxpr = jax.make_jaxpr(apply_unsupported_primitive)(x)
+        with pytest.raises(NotImplementedError, match="`unsupported_example`"):
             eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, x)
