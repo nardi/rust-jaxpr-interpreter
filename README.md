@@ -164,10 +164,13 @@ arrays.
   `preferred_element_type` parameter. The floating point products use
   [faer](https://github.com/sarah-quinones/faer-rs).
 - Linear algebra primitives for `float32` and `float64`: `cholesky`, `triangular_solve`,
-  `lu`, `lu_pivots_to_permutation`, `qr`, `householder_product`, `eigh` and `svd`. They
-  treat the last two dimensions as a matrix and the other dimensions as batch
-  dimensions. The `eigh` and `svd` primitives do not support the parameters
-  `subset_by_index` and `algorithm`. The `qr` primitive does not support pivoting.
+  `lu`, `lu_pivots_to_permutation`, `qr`, `householder_product`, `eigh`, `svd`, `eig`,
+  `schur`, `hessenberg`, `tridiagonal` and `tridiagonal_solve`. They treat the last two
+  dimensions as a matrix and the other dimensions as batch dimensions. The `eigh` and
+  `svd` primitives do not support the parameters `subset_by_index` and `algorithm`. The
+  `qr` primitive does not support pivoting. The `schur` primitive does not support the
+  parameters `sort_eig_vals` and `select_callable`, and the `eig` primitive does not
+  support the parameter `implementation`. The `eig` primitive returns complex dtypes.
 - The `custom_linear_solve` primitive, which evaluates only its solver, and the
   `platform_index` primitive, which selects the branch for the CPU.
 - Higher-order primitives that evaluate another Jaxpr: `jit`, `closed_call`, `remat2`,
@@ -258,6 +261,13 @@ arrays.
   results. The products `Q R`, `U S V^T` and `V diag(w) V^T` are equal up to rounding
   errors. The `cholesky` primitive returns NaN for a matrix that is not positive
   definite, like XLA does.
+- The `eig` primitive computes the right eigenvectors with faer and the left
+  eigenvectors by inverting the matrix of right eigenvectors. The `schur` primitive uses
+  the double-shift QR algorithm. For both primitives, the order of the eigenvalues and
+  the signs of the eigenvectors can differ from LAPACK. The `eig` and `schur` primitives
+  return NaN for a matrix that contains a non-finite element or for which the iteration
+  does not converge. The `hessenberg`, `tridiagonal` and `tridiagonal_solve` results
+  equal the JAX results up to rounding errors.
 - A cached call of an Optimistix `Newton` solver takes more than 20 times as long as a
   cached call of `jax.jit`, because the interpreter evaluates each equation of the
   solver loop. The first call is about three times faster than the first call of

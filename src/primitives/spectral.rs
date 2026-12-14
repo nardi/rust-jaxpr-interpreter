@@ -15,7 +15,11 @@ use crate::dtype::DynValue;
 use crate::parse::parse_parameter;
 
 /// Raise a `NotImplementedError` if a parameter that oxijax does not support has a value.
-fn require_none(primitive: &str, parameters: &Bound<'_, PyDict>, name: &str) -> PyResult<()> {
+pub(super) fn require_none(
+    primitive: &str,
+    parameters: &Bound<'_, PyDict>,
+    name: &str,
+) -> PyResult<()> {
     let value = parameters.as_any().get_item(name)?;
     if value.is_none() {
         Ok(())
