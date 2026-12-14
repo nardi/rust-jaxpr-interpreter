@@ -1,8 +1,10 @@
 //! The primitives that return their operands unchanged.
 //!
 //! This module contains `stop_gradient`, `optimization_barrier` and the Equinox primitives
-//! `nonbatchable`, `nondifferentiable_backward` and `nontraceable`. The interpreter does not
-//! differentiate, batch or trace equations, so these primitives only copy their operands. The
+//! `nonbatchable`, `nondifferentiable_backward` and `nontraceable`. It also contains the key primitives
+//! `random_wrap`, `random_unwrap` and `random_clone`. The interpreter does not differentiate,
+//! batch or trace equations, so these primitives only copy their operands. A random key is an
+//! array of `uint32` words, so the key primitives copy these words. The
 //! parameters of the Equinox primitives, such as their error messages, have no effect and are
 //! ignored.
 
@@ -11,12 +13,15 @@ use pyo3::{PyResult, exceptions::PyValueError};
 use crate::dtype::DynValue;
 
 /// The JAX names of the identity primitives.
-const IDENTITY_NAMES: [&str; 5] = [
+const IDENTITY_NAMES: [&str; 8] = [
     "stop_gradient",
     "optimization_barrier",
     "nonbatchable",
     "nondifferentiable_backward",
     "nontraceable",
+    "random_wrap",
+    "random_unwrap",
+    "random_clone",
 ];
 
 /// An identity primitive, which copies each input to an output of the same value.
