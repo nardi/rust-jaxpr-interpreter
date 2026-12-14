@@ -1028,7 +1028,7 @@ fn compute_row_major_strides(shape: &[usize]) -> Vec<usize> {
 
 /// Return the elements of an array in row-major order. The data is borrowed when the array has
 /// the standard layout.
-fn read_in_standard_layout<'a, T: Clone>(array: &'a CowArray<T, IxDyn>) -> Cow<'a, [T]> {
+pub(super) fn read_in_standard_layout<'a, T: Clone>(array: &'a CowArray<T, IxDyn>) -> Cow<'a, [T]> {
     match array.as_slice() {
         Some(slice) => Cow::Borrowed(slice),
         None => Cow::Owned(array.iter().cloned().collect()),

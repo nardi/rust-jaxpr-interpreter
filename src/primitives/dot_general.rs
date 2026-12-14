@@ -6,8 +6,10 @@
 //! matrices uses `faer`, and the product of integer matrices is a loop with the wrapping arithmetic
 //! of XLA.
 
+use std::borrow::Cow;
+
 use faer::{Accum, MatMut, MatRef, Par, linalg::matmul::matmul};
-use ndarray::{ArrayD, ArrayViewD, CowArray, IxDyn};
+use ndarray::{ArrayD, CowArray, IxDyn};
 use num_complex::Complex;
 use pyo3::{PyResult, prelude::*, types::PyDict};
 
@@ -233,19 +235,26 @@ impl ProductLayout {
     /// Copy the operands to row-major blocks of matrices. The blocks are
     /// `batch_count` matrices of `row_count` by `inner_count` and of `inner_count` by
     /// `column_count`.
-    fn arrange_operands<T: Clone>(
+    fn arrange_operands<'a, T: Clone>(
         &self,
-        left: &CowArray<T, IxDyn>,
-        right: &CowArray<T, IxDyn>,
-    ) -> (Vec<T>, Vec<T>) {
-        let arrange = |operand: &ArrayViewD<T>, order: &[usize]| {
-            copy_to_standard_layout(operand.view().permuted_axes(order.to_vec()))
-                .into_raw_vec_and_offset()
-                .0
+        left: &'a CowArray<T, IxDyn>,
+        right: &'a CowArray<T, IxDyn>,
+    ) -> (Cow<'a, [T]>, Cow<'a, [T]>) {
+        // An operand that already has the arranged order is borrowed and not copied.
+        let arrange = |operand: &'a CowArray<T, IxDyn>, order: &[usize]| {
+            let permuted = operand.view().permuted_axes(order.to_vec());
+            match permuted.to_slice() {
+                Some(slice) => Cow::Borrowed(slice),
+                None => Cow::Owned(
+                    copy_to_standard_layout(permuted)
+                        .into_raw_vec_and_offset()
+                        .0,
+                ),
+            }
         };
         (
-            arrange(&left.view(), &self.left_order),
-            arrange(&right.view(), &self.right_order),
+            arrange(left, &self.left_order),
+            arrange(right, &self.right_order),
         )
     }
 
