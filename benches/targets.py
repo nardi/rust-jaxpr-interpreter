@@ -117,6 +117,50 @@ def measure_shape_primitives() -> tuple[float, float]:
     return measure_median(lambda: oxijax_function(x), 5), measure_median(reshape_with_numpy, 5)
 
 
+def measure_reductions() -> tuple[float, float]:
+    """Time sums, maxima and an `argmax` along both axes of a 1024 by 1024 `float32`
+    matrix."""
+    x = np.random.default_rng(0).random((1024, 1024), dtype=np.float32)
+
+    def reduce_with_jax(x: jax.Array) -> tuple[jax.Array, ...]:
+        return (
+            jnp.sum(x, axis=0),
+            jnp.sum(x, axis=1),
+            jnp.max(x, axis=0),
+            jnp.max(x, axis=1),
+            jnp.argmax(x, axis=1),
+        )
+
+    def reduce_with_numpy() -> tuple[np.ndarray, ...]:
+        return (
+            np.sum(x, axis=0),
+            np.sum(x, axis=1),
+            np.max(x, axis=0),
+            np.max(x, axis=1),
+            np.argmax(x, axis=1),
+        )
+
+    oxijax_function = ojx.jit(reduce_with_jax)
+    return measure_median(lambda: oxijax_function(x), 5), measure_median(reduce_with_numpy, 5)
+
+
+def measure_sorting() -> tuple[float, float]:
+    """Time a sort of one million `float32` values and a sort along the last axis of a 1024
+    by 1024 matrix."""
+    rng = np.random.default_rng(0)
+    vector = rng.random(1_000_000, dtype=np.float32)
+    matrix = rng.random((1024, 1024), dtype=np.float32)
+    oxijax_function = ojx.jit(lambda vector, matrix: (jnp.sort(vector), jnp.sort(matrix, axis=1)))
+
+    def sort_with_numpy() -> tuple[np.ndarray, np.ndarray]:
+        return np.sort(vector), np.sort(matrix, axis=1)
+
+    return (
+        measure_median(lambda: oxijax_function(vector, matrix), 3),
+        measure_median(sort_with_numpy, 3),
+    )
+
+
 FIRST_CALL_SCRIPT = """
 import sys, time
 import numpy as np
@@ -169,6 +213,18 @@ TARGETS = (
         "Transpose, slice, concatenate and pad of 10^6 values, compared with NumPy",
         1.5,
         measure_shape_primitives,
+    ),
+    Target(
+        "Sums, maxima and argmax along both axes of 10^6 values, compared with NumPy",
+        3.5,
+        measure_reductions,
+    ),
+    # NumPy sorts `float32` values with AVX-512 instructions where the processor has them. The
+    # sort in oxijax is a scalar radix sort.
+    Target(
+        "Sorts of 2 * 10^6 values, compared with NumPy",
+        6.0,
+        measure_sorting,
     ),
     Target("First call of 60 equations, compared with `jax.jit`", 0.2, measure_first_call),
 )
