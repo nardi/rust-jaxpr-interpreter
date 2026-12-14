@@ -95,6 +95,40 @@ macro_rules! implement_float_arithmetic {
 
 implement_float_arithmetic!(f32, f64);
 
+/// Implement `XlaArithmetic` for complex types. The remainder is not defined for complex numbers,
+/// so `xla_rem` returns NaN in both parts. No primitive calls it for a complex dtype.
+macro_rules! implement_complex_arithmetic {
+    ($($element:ty),+) => {
+        $(impl XlaArithmetic for num_complex::Complex<$element> {
+            fn xla_add(self, other: Self) -> Self {
+                self + other
+            }
+
+            fn xla_sub(self, other: Self) -> Self {
+                self - other
+            }
+
+            fn xla_mul(self, other: Self) -> Self {
+                self * other
+            }
+
+            fn xla_div(self, other: Self) -> Self {
+                self / other
+            }
+
+            fn xla_rem(self, _other: Self) -> Self {
+                num_complex::Complex::new(<$element>::NAN, <$element>::NAN)
+            }
+
+            fn xla_neg(self) -> Self {
+                -self
+            }
+        })+
+    };
+}
+
+implement_complex_arithmetic!(f32, f64);
+
 /// Shifts on one integer element type, with the results that XLA computes.
 ///
 /// A shift count is valid when it is at least zero and below the bit width. For an invalid count,
@@ -261,5 +295,19 @@ mod tests {
         assert_eq!(1.0f64.xla_div(0.0), f64::INFINITY);
         assert_eq!((-7.5f64).xla_rem(2.0), -1.5);
         assert_eq!(2.0f64.xla_neg(), -2.0);
+    }
+
+    /// The complex arithmetic follows the field operations, and the remainder is NaN.
+    #[test]
+    fn complex_arithmetic_returns_field_results() {
+        use num_complex::Complex;
+        let left = Complex::new(1.0f64, 2.0);
+        let right = Complex::new(3.0f64, -1.0);
+        assert_eq!(left.xla_neg(), Complex::new(-1.0, -2.0));
+        assert_eq!(left.xla_mul(right), Complex::new(5.0, 5.0));
+        assert!(left.xla_rem(right).re.is_nan());
+        let single = Complex::new(1.0f32, 2.0);
+        assert!(single.xla_rem(single).im.is_nan());
+        assert_eq!(single.xla_neg(), Complex::new(-1.0, -2.0));
     }
 }

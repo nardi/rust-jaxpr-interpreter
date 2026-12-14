@@ -14,8 +14,11 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 num-traits = "0.2"
 ndarray = "0.17.2"
-numpy = "0.28.0"
+numpy = { version = "0.28.0", features = ["half"] }
+half = { version = "2.7", default-features = false, features = ["std", "num-traits"] }
+num-complex = "0.4"
 pyo3 = "0.28.2"
 libm = "0.2.16"
 pulp = { version = "0.22.3", features = ["x86-v4"] }
 faer = { version = "0.24.4", default-features = false, features = ["std", "rayon", "linalg"] }
+rustfft = "6.4.1"

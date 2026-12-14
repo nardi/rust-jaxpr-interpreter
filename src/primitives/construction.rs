@@ -200,6 +200,10 @@ impl Iota {
             DType::U16 => DynValue::U16(iota(shape, dimension)?.into()),
             DType::U32 => DynValue::U32(iota(shape, dimension)?.into()),
             DType::U64 => DynValue::U64(iota(shape, dimension)?.into()),
+            DType::F16 => DynValue::F16(iota(shape, dimension)?.into()),
+            DType::BF16 => DynValue::BF16(iota(shape, dimension)?.into()),
+            DType::C64 => DynValue::C64(iota(shape, dimension)?.into()),
+            DType::C128 => DynValue::C128(iota(shape, dimension)?.into()),
             DType::F32 => DynValue::F32(iota(shape, dimension)?.into()),
             DType::F64 => DynValue::F64(iota(shape, dimension)?.into()),
             DType::Bool => {

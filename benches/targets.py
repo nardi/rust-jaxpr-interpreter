@@ -207,6 +207,26 @@ def measure_random_numbers() -> tuple[float, float]:
     )
 
 
+def measure_fourier_transforms() -> tuple[float, float]:
+    """Time a complex transform of 2^18 values, a real transform of 2^18 values and a
+    two-dimensional transform of 512 by 512 values, all in single precision."""
+    rng = np.random.default_rng(0)
+    signal = rng.normal(size=(1 << 18,)).astype(np.float32)
+    spectrum = signal.astype(np.complex64) * np.complex64(1 + 1j)
+    image = rng.normal(size=(512, 512)).astype(np.float32)
+
+    def transform(signal, spectrum, image):
+        return jnp.fft.rfft(signal), jnp.fft.ifft(spectrum), jnp.fft.fft2(image)
+
+    arguments = (signal, spectrum, image)
+    oxijax_function = ojx.jit(transform)
+    jax_function = jax.jit(transform)
+    return (
+        measure_median(lambda: oxijax_function(*arguments), 5),
+        measure_median(lambda: jax.block_until_ready(jax_function(*arguments)), 5),
+    )
+
+
 def measure_matrix_product() -> tuple[float, float]:
     """Time the product of two 512 by 512 `float64` matrices."""
     rng = np.random.default_rng(0)
@@ -390,6 +410,11 @@ TARGETS = (
         "Uniform and normal draws of 1.1 * 10^6 values and a key split, compared with `jax.jit`",
         3.5,
         measure_random_numbers,
+    ),
+    Target(
+        "Complex, real and two-dimensional transforms, compared with `jax.jit`",
+        2.0,
+        measure_fourier_transforms,
     ),
     Target("First call of 60 equations, compared with `jax.jit`", 0.2, measure_first_call),
     Target(

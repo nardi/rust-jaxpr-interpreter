@@ -50,7 +50,12 @@ impl SelectN {
             DynValue::U16(predicate) => predicate.mapv(|value| clamp_to_case(value, case_count)),
             DynValue::U32(predicate) => predicate.mapv(|value| clamp_to_case(value, case_count)),
             DynValue::U64(predicate) => predicate.mapv(|value| clamp_to_case(value, case_count)),
-            DynValue::F32(_) | DynValue::F64(_) => {
+            DynValue::F16(_)
+            | DynValue::BF16(_)
+            | DynValue::F32(_)
+            | DynValue::F64(_)
+            | DynValue::C64(_)
+            | DynValue::C128(_) => {
                 return Err(PyTypeError::new_err(format!(
                     "The primitive `select_n` received a predicate of the dtype `{}`, which is \
                      neither boolean nor an integer.",
@@ -119,7 +124,9 @@ fn select_between_two_cases<'r>(
         predicate,
         case_false,
         case_true,
-        [Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64]
+        [
+            Bool, I8, I16, I32, I64, U8, U16, U32, U64, F16, BF16, F32, F64, C64, C128
+        ]
     )
 }
 

@@ -193,13 +193,28 @@ arrays.
   NumPy array. A key with another implementation, such as `rbg`, raises
   `NotImplementedError`. The primitives `gather`, `eq`, `ne`, `pad` and `sort` also
   raise `NotImplementedError` for a key array.
+- The dtypes `float16`, `bfloat16`, `complex64` and `complex128`. The `float16` and
+  `bfloat16` dtypes are supported in all primitives except the linear algebra
+  primitives. Complex arrays support arithmetic, `exp`, `log`, `sqrt`, the trigonometric
+  and hyperbolic functions, `real`, `imag`, `conj`, `complex`, `abs`, `sign`, `pow`,
+  `integer_pow`, sums, products, cumulative sums and products, `dot_general`, sorting
+  and the data movement primitives. Sorting orders complex values by the real part and
+  then by the imaginary part.
+- The `fft` primitive for all four FFT types (`FFT`, `IFFT`, `RFFT` and `IRFFT`), over
+  one or more trailing axes of any length, using
+  [RustFFT](https://github.com/ejmahler/RustFFT).
 - Libraries that run: the Optimistix solvers `Newton`, `BFGS` and
   `LevenbergMarquardt`, and the Diffrax solver `Tsit5` with a constant or an adaptive
   step size.
 
 ### Limits
 
-- Other dtypes, such as `float16`, `bfloat16` and complex numbers, are not supported.
+- The linear algebra primitives, `argmax`, `argmin` and `bitcast_convert_type` raise
+  `TypeError` for complex dtypes.
+- The `float16` and `bfloat16` dtypes use the semantics of XLA. An elementwise
+  operation, a reduction and a cumulative operation convert the operands to `float32`,
+  compute the result and round it to the half dtype. The sums can differ from XLA by one
+  unit in the last place.
 - For `float32` inputs, `lgamma` and `digamma` can differ from the XLA results by up to
   1e-6 near their zeros. The oxijax results are closer to the exact values.
 - The `exp`, `exp2`, `expm1`, `log`, `log1p`, `tanh`, `logistic`, `sin`, `cos` and
