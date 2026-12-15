@@ -16,7 +16,7 @@ from oxijax.interpreter import PreparedJaxpr, eval_jaxpr
 
 unsupported_primitive = jax.extend.core.Primitive("unsupported_example")
 """A primitive whose `impl` rule reads the concrete value, so that it cannot be lowered."""
-unsupported_primitive.def_impl(lambda x: x + 1)
+unsupported_primitive.def_impl(lambda x: jnp.asarray(np.asarray(x) + 1))
 unsupported_primitive.def_abstract_eval(lambda x: jax.core.ShapedArray(x.shape, x.dtype))
 
 

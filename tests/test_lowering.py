@@ -138,10 +138,55 @@ def test_jvp_outside(function, point):
     )
 
 
+def _create_custom_primitive(name, implementation):
+    """Return a primitive with the given `impl` rule and an abstract evaluation that keeps the
+    shape and dtype of its input."""
+    primitive = jax.extend.core.Primitive(name)
+    primitive.def_impl(implementation)
+    primitive.def_abstract_eval(lambda x: jax.core.ShapedArray(x.shape, x.dtype))
+    return primitive
+
+
 def test_lowered_equation_computes_the_same_outputs():
     """The Jaxpr of `lower_equation` applies the primitive to the inputs of the equation."""
-    jaxpr = jax.make_jaxpr(jnp.sin)(jnp.ones(3))
+    primitive = _create_custom_primitive("direct_example", lambda x: jnp.sin(x))
+    jaxpr = jax.make_jaxpr(primitive.bind)(jnp.ones(3))
     (equation,) = jaxpr.jaxpr.eqns
     lowered = lower_equation(equation)
     (output,) = jax.core.eval_jaxpr(lowered.jaxpr, lowered.consts, jnp.arange(3.0))
     np.testing.assert_allclose(output, np.sin(np.arange(3.0)), rtol=1e-6)
+
+
+def test_primitive_without_native_implementation_is_lowered():
+    """A custom primitive whose `impl` rule traces JAX operations evaluates by default."""
+    primitive = _create_custom_primitive("lowered_example", lambda x: jnp.sin(x) * 2)
+    point = jnp.arange(3.0)
+    np.testing.assert_allclose(ojx.jit(primitive.bind)(point), np.sin(point) * 2, rtol=1e-6)
+
+
+def test_primitive_that_binds_itself_raises():
+    """A primitive without an `impl` rule raises `NotImplementedError`."""
+    primitive = jax.extend.core.Primitive("self_binding_example")
+    primitive.def_abstract_eval(lambda x: jax.core.ShapedArray(x.shape, x.dtype))
+    jaxpr = jax.make_jaxpr(primitive.bind)(jnp.ones(3))
+    with pytest.raises(NotImplementedError, match="`self_binding_example`"):
+        ojx.eval_jaxpr(jaxpr.jaxpr, jaxpr.consts, np.ones(3))
+
+
+@pytest.mark.parametrize("wrapper", [jax.jit, jax.checkpoint])
+def test_nested_primitive_that_binds_itself_raises(wrapper):
+    """The check for a primitive that binds itself also looks in nested Jaxprs."""
+    primitive = _create_custom_primitive("nested_example", lambda x: wrapper(primitive.bind)(x))
+    jaxpr = jax.make_jaxpr(primitive.bind)(jnp.ones(3))
+    (equation,) = jaxpr.jaxpr.eqns
+    with pytest.raises(NotImplementedError, match="binds the primitive again"):
+        lower_equation(equation)
+
+
+def test_primitive_that_cannot_be_traced_keeps_the_unsupported_error():
+    """An error while the `impl` rule is traced becomes the cause of the unsupported error."""
+    primitive = _create_custom_primitive("untraceable_example", lambda x: np.asarray(x) + 1)
+    jaxpr = jax.make_jaxpr(primitive.bind)(jnp.ones(3))
+    with pytest.raises(NotImplementedError, match="`untraceable_example`") as error:
+        ojx.eval_jaxpr(jaxpr.jaxpr, jaxpr.consts, np.ones(3))
+    assert error.value.__cause__ is not None

@@ -177,10 +177,16 @@ arrays.
   `debug_print`. The callback receives NumPy arrays. A `pure_callback` or
   `io_callback` that returns another shape or dtype than the one the equation declares
   raises a `ValueError`.
-- Equinox and Lineax primitives that oxijax replaces with ordinary JAX operations when
-  it parses a Jaxpr: `linear_solve`, `vprim`, `unvmap_any`, `unvmap_all`, `unvmap_max`,
-  `maybe_set`, `select_if_vmap`, `announce_jaxpr` and `noinline`. The tests check these
-  primitives with `jax.vmap`, `jax.grad` and `jax.jvp` inside and outside of `ojx.jit`.
+- Primitives without a native implementation, such as the primitives of Equinox, Lineax
+  and `klujax`. When it parses a Jaxpr, oxijax traces the `impl` rule of each such
+  primitive and evaluates the resulting Jaxpr instead. An `impl` rule does not trace to
+  JAX operations if it reads concrete values, for example. The primitive then raises
+  `NotImplementedError`.
+
+  The tests check the Equinox and Lineax primitives `linear_solve`, `vprim`,
+  `unvmap_any`, `unvmap_all`, `unvmap_max`, `maybe_set`, `select_if_vmap`,
+  `announce_jaxpr` and `noinline`. They check each primitive with `jax.vmap`, `jax.grad`
+  and `jax.jvp`, inside and outside of `ojx.jit`.
 - Random numbers with the Threefry-2x32 generator, for typed keys from `jax.random.key`
   and legacy keys from `jax.random.PRNGKey`. The primitives are `random_seed`,
   `random_split`, `random_fold_in`, `random_bits`, `random_wrap`, `random_unwrap`,

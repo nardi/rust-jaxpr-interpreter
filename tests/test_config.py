@@ -5,6 +5,7 @@ from collections.abc import Iterator
 import jax
 import jax.core
 import jax.extend.core
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -13,13 +14,14 @@ from oxijax.jit import jit
 
 unsupported_primitive = jax.extend.core.Primitive("unsupported_example")
 """A primitive whose `impl` rule reads the concrete value, so that it cannot be lowered."""
-unsupported_primitive.def_impl(lambda x: x + 1)
+unsupported_primitive.def_impl(lambda x: jnp.asarray(np.asarray(x) + 1))
 unsupported_primitive.def_abstract_eval(lambda x: jax.core.ShapedArray(x.shape, x.dtype))
 
 
 def apply_unsupported_primitive(x: jax.Array) -> jax.Array:
     """Return `x` after a custom primitive named `unsupported_example`, which oxijax does not
-    define. It has an abstract evaluation, a reference implementation and no lowering."""
+    define. It has an abstract evaluation and a reference implementation. The implementation reads
+    concrete values, so the parser cannot lower it."""
     return unsupported_primitive.bind(x)
 
 
