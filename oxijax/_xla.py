@@ -17,6 +17,8 @@ import jax
 import numpy as np
 from jax.extend.core import JaxprEqn
 
+from oxijax._lowering import split_bind_parameters
+
 __all__ = ["CompiledEquation", "compile_equation"]
 
 # The `ABI_VERSION` of the `cyxla` runtime that the layout constants below describe.
@@ -86,7 +88,7 @@ def compile_equation(equation: JaxprEqn) -> CompiledEquation:
             f"{len(equation.outvars)} outputs, but `cyxla` runs programs with at most "
             f"{MAXIMUM_INPUTS} inputs and {MAXIMUM_OUTPUTS} outputs."
         )
-    subfunctions, bind_parameters = primitive.get_bind_params(equation.params)
+    subfunctions, bind_parameters = split_bind_parameters(equation)
     shapes = [
         jax.ShapeDtypeStruct(variable.aval.shape, variable.aval.dtype)
         for variable in equation.invars

@@ -13,7 +13,20 @@ import jax
 import numpy as np
 from jax.extend.core import Jaxpr, JaxprEqn, Literal, Primitive
 
-__all__ = ["lower_equation"]
+__all__ = ["lower_equation", "split_bind_parameters"]
+
+
+def split_bind_parameters(equation: JaxprEqn) -> tuple[list, dict]:
+    """Return the subfunctions and the keyword parameters that bind the primitive of `equation`.
+
+    JAX 0.9 returns both from `Primitive.get_bind_params`. Later versions return only the
+    parameters, so the list of subfunctions is empty.
+    """
+    result = equation.primitive.get_bind_params(equation.params)
+    if isinstance(result, dict):
+        return [], result
+    subfunctions, bind_parameters = result
+    return list(subfunctions), bind_parameters
 
 
 def lower_equation(equation: JaxprEqn) -> jax.extend.core.ClosedJaxpr:
@@ -23,7 +36,7 @@ def lower_equation(equation: JaxprEqn) -> jax.extend.core.ClosedJaxpr:
     shapes and dtypes of the inputs of `equation`.
     """
     primitive = equation.primitive
-    subfunctions, bind_parameters = primitive.get_bind_params(equation.params)
+    subfunctions, bind_parameters = split_bind_parameters(equation)
     abstract_inputs = [
         jax.ShapeDtypeStruct(variable.aval.shape, variable.aval.dtype)
         for variable in equation.invars
