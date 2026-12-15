@@ -219,7 +219,7 @@ impl Transpose {
 /// Permute the axes of an array. Output axis `i` is input axis `permutation[i]`.
 fn transpose<T>(array: &CowArray<T, IxDyn>, permutation: &[usize]) -> PyResult<ArrayD<T>>
 where
-    T: Clone,
+    T: Copy,
 {
     check_permutation("transpose", permutation, array.ndim())?;
     let permuted = array.view().permuted_axes(IxDyn(permutation));
@@ -268,7 +268,7 @@ impl Reverse {
 /// Reverse the order of the elements along each axis in `dimensions`.
 fn reverse<T>(array: &CowArray<T, IxDyn>, dimensions: &[usize]) -> PyResult<ArrayD<T>>
 where
-    T: Clone,
+    T: Copy,
 {
     let mut reversed = array.view();
     for &axis in dimensions {

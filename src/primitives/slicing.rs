@@ -43,7 +43,7 @@ impl StaticSlice {
     /// Read the part of an array that the parameters select.
     fn slice<T>(&self, array: &CowArray<T, IxDyn>) -> PyResult<ArrayD<T>>
     where
-        T: Clone,
+        T: Copy,
     {
         let ndim = array.ndim();
         if self.start_indices.len() != ndim

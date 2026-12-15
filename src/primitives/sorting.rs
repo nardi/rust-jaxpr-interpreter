@@ -326,7 +326,7 @@ impl Sort {
 
 /// Copy an array to the standard layout with `axis` exchanged with the last axis, so that each
 /// lane along `axis` is a contiguous slice.
-fn move_axis_last<T: Clone>(array: &CowArray<T, IxDyn>, axis: usize) -> ArrayD<T> {
+fn move_axis_last<T: Copy>(array: &CowArray<T, IxDyn>, axis: usize) -> ArrayD<T> {
     let last = array.ndim() - 1;
     let mut view = array.view();
     view.swap_axes(axis, last);
@@ -334,7 +334,7 @@ fn move_axis_last<T: Clone>(array: &CowArray<T, IxDyn>, axis: usize) -> ArrayD<T
 }
 
 /// Undo `move_axis_last` for an array in the standard layout.
-fn restore_axis<T: Clone>(array: ArrayD<T>, axis: usize) -> ArrayD<T> {
+fn restore_axis<T: Copy>(array: ArrayD<T>, axis: usize) -> ArrayD<T> {
     let last = array.ndim() - 1;
     if axis == last {
         return array;

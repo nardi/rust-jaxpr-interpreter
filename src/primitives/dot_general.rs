@@ -227,7 +227,7 @@ impl ProductLayout {
     /// Copy the operands to row-major blocks of matrices. The blocks are
     /// `batch_count` matrices of `row_count` by `inner_count` and of `inner_count` by
     /// `column_count`.
-    fn arrange_operands<'a, T: Clone>(
+    fn arrange_operands<'a, T: Copy>(
         &self,
         left: &'a CowArray<T, IxDyn>,
         right: &'a CowArray<T, IxDyn>,

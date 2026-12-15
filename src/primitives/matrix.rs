@@ -61,7 +61,7 @@ pub struct MatrixStack<T> {
     pub values: Vec<T>,
 }
 
-impl<T: Clone> MatrixStack<T> {
+impl<T: Copy> MatrixStack<T> {
     /// Copy an array with at least two dimensions to a `MatrixStack`.
     pub fn from_array(primitive_name: &str, array: &CowArray<T, IxDyn>) -> PyResult<Self> {
         let shape = array.shape();

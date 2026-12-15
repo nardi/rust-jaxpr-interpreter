@@ -511,17 +511,54 @@ impl Primitive {
 }
 
 /// Copy a view into a new array with the standard (row-major) layout.
+///
+/// The copy moves bytes only, so it is compiled once for each element size and not once for each
+/// element type. The element types of a Jaxpr value are all plain numbers with a size of 1, 2, 4,
+/// 8 or 16 bytes.
 fn copy_to_standard_layout<T>(view: ndarray::ArrayViewD<'_, T>) -> ndarray::ArrayD<T>
 where
-    T: Clone,
+    T: Copy,
 {
+    let shape = ndarray::IxDyn(view.shape());
     // The conversion of an empty view with permuted or reversed axes fails an internal check in
     // debug builds of `ndarray`, so an empty result is created directly.
     if view.is_empty() {
-        return ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(view.shape()), Vec::new())
+        return ndarray::ArrayD::from_shape_vec(shape, Vec::new())
             .expect("An empty array has a valid layout.");
     }
-    view.as_standard_layout().into_owned()
+    let length = view.len();
+    let mut data: Vec<T> = Vec::with_capacity(length);
+    let destination = data.as_mut_ptr();
+    let raw_view = view.raw_view();
+    // SAFETY: `cast` checks that the sizes of `T` and the byte array are equal. The byte array has
+    // an alignment of 1, so the cast view and the destination are always aligned. The copy writes
+    // exactly `length` elements into the allocation, which has a capacity for `length` elements.
+    unsafe {
+        match std::mem::size_of::<T>() {
+            1 => copy_elements::<[u8; 1]>(raw_view.cast().deref_into_view(), destination.cast()),
+            2 => copy_elements::<[u8; 2]>(raw_view.cast().deref_into_view(), destination.cast()),
+            4 => copy_elements::<[u8; 4]>(raw_view.cast().deref_into_view(), destination.cast()),
+            8 => copy_elements::<[u8; 8]>(raw_view.cast().deref_into_view(), destination.cast()),
+            16 => copy_elements::<[u8; 16]>(raw_view.cast().deref_into_view(), destination.cast()),
+            size => unreachable!("No element type has a size of {size} bytes."),
+        }
+        data.set_len(length);
+    }
+    ndarray::ArrayD::from_shape_vec(shape, data).expect("The data matches the shape.")
+}
+
+/// Write the elements of a view in row-major order to `destination`.
+///
+/// # Safety
+///
+/// `destination` must point to an allocation with room for `view.len()` elements.
+unsafe fn copy_elements<B: Copy>(view: ndarray::ArrayViewD<'_, B>, destination: *mut B) {
+    // SAFETY: The caller guarantees the allocation. The element type is `Copy`, so assignment
+    // does not drop the uninitialized elements.
+    let mut target = unsafe {
+        ndarray::ArrayViewMutD::from_shape_ptr(ndarray::IxDyn(view.shape()), destination)
+    };
+    target.assign(&view);
 }
 
 /// Create the `ValueError` for a parameter or an operand that is not valid for a primitive.
