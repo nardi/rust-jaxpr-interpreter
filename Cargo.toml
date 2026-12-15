@@ -22,3 +22,4 @@ libm = "0.2.16"
 pulp = { version = "0.22.3", features = ["x86-v4"] }
 faer = { version = "0.24.4", default-features = false, features = ["std", "rayon", "linalg"] }
 rustfft = "6.4.1"
+rayon = "1.12"

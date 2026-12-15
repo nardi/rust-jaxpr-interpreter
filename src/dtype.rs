@@ -120,6 +120,61 @@ macro_rules! define_dtypes {
                 }
             }
 
+            /// Return the elements in row-major order, each as a value without axes.
+            pub fn scalars(&self) -> Vec<DynValue<'static>> {
+                match self {
+                    $(DynValue::$variant(array) => array
+                        .iter()
+                        .map(|&element| {
+                            DynValue::$variant(
+                                ndarray::ArrayD::from_elem(ndarray::IxDyn(&[]), element).into(),
+                            )
+                        })
+                        .collect(),)*
+                }
+            }
+
+            /// Create a value of the given dtype and shape from its elements in row-major order.
+            ///
+            /// Each element is a value with one element and the dtype of the result. Another
+            /// dtype raises `TypeError`, and a number of elements that does not fit the shape
+            /// or an element with more than one entry raises `ValueError`.
+            pub fn from_scalars<'b>(
+                dtype: DType,
+                shape: &[usize],
+                scalars: &[DynValue],
+            ) -> PyResult<DynValue<'b>> {
+                let wrong_scalar = || {
+                    PyValueError::new_err(format!(
+                        "The {} elements do not fit the shape {shape:?}.",
+                        scalars.len()
+                    ))
+                };
+                match dtype {
+                    $(DType::$variant => {
+                        let mut elements = Vec::with_capacity(scalars.len());
+                        for scalar in scalars {
+                            match scalar {
+                                DynValue::$variant(array) if array.len() == 1 => {
+                                    elements.extend(array.iter().copied());
+                                }
+                                DynValue::$variant(_) => return Err(wrong_scalar()),
+                                other => {
+                                    return Err(PyTypeError::new_err(format!(
+                                        "The element has the dtype `{}`, but `{}` is expected.",
+                                        other.dtype().name(),
+                                        dtype.name()
+                                    )));
+                                }
+                            }
+                        }
+                        let array = ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(shape), elements)
+                            .map_err(|_| wrong_scalar())?;
+                        Ok(DynValue::$variant(array.into()))
+                    })*
+                }
+            }
+
             /// Convert into a NumPy array, with a copy if the value is a view.
             pub fn into_pyarray<'py>(self, py: Python<'py>) -> Bound<'py, PyAny> {
                 match self {
@@ -849,6 +904,67 @@ mod tests {
             let other_dtype = [DynValue::I32(array![1, 2].into_dyn().into())];
             let error = DynValue::stack_first_axis(&other_dtype, DType::F32, &[2]).unwrap_err();
             assert!(error.is_instance_of::<PyTypeError>(py));
+        });
+    }
+
+    /// The method `scalars` returns the elements in row-major order, and `from_scalars` creates
+    /// the value again.
+    #[test]
+    fn scalars_round_trip() {
+        let value = DynValue::I32(array![[1, 2], [3, 4]].into_dyn().into());
+        let scalars = value.scalars();
+        assert_eq!(scalars.len(), 4);
+        assert!(scalars.iter().all(|scalar| scalar.shape().is_empty()));
+        let rebuilt = DynValue::from_scalars(DType::I32, &[2, 2], &scalars).unwrap();
+        assert_value_eq!(rebuilt, I32, array![[1, 2], [3, 4]].into_dyn());
+    }
+
+    /// The methods `scalars` and `from_scalars` support every dtype and reject elements that do
+    /// not fit.
+    #[test]
+    fn scalars_support_every_dtype() {
+        macro_rules! check_all {
+            ($($variant:ident: $element:ty, $name:literal, $kind:literal, $size:literal;)*) => {
+                $(
+                    let pair = DynValue::$variant(ArrayD::<$element>::default(vec![2]).into());
+                    let scalars = pair.scalars();
+                    assert_eq!(scalars.len(), 2);
+                    let rebuilt = DynValue::from_scalars(DType::$variant, &[1, 2], &scalars)
+                        .unwrap();
+                    assert_eq!(rebuilt.shape(), &[1, 2]);
+
+                    // A count that does not fit the shape is rejected.
+                    assert!(DynValue::from_scalars(DType::$variant, &[3], &scalars).is_err());
+
+                    // An element with another dtype is rejected.
+                    let other = if matches!(DType::$variant, DType::I32) {
+                        DynValue::F32(ArrayD::<f32>::default(vec![]).into())
+                    } else {
+                        DynValue::I32(ArrayD::<i32>::default(vec![]).into())
+                    };
+                    assert!(DynValue::from_scalars(DType::$variant, &[1], &[other]).is_err());
+
+                    // An element with more than one entry is rejected.
+                    assert!(DynValue::from_scalars(DType::$variant, &[2], &[pair]).is_err());
+                )*
+            };
+        }
+        with_dtypes!(check_all);
+    }
+
+    /// The method `from_scalars` raises errors for elements that do not fit.
+    #[test]
+    fn from_scalars_rejects_elements_that_do_not_fit() {
+        Python::initialize();
+        Python::attach(|py| {
+            let scalars = DynValue::I32(array![1, 2].into_dyn().into()).scalars();
+            let wrong_count = DynValue::from_scalars(DType::I32, &[3], &scalars);
+            assert!(wrong_count.unwrap_err().is_instance_of::<PyValueError>(py));
+            let wrong_dtype = DynValue::from_scalars(DType::F32, &[2], &scalars);
+            assert!(wrong_dtype.unwrap_err().is_instance_of::<PyTypeError>(py));
+            let vector = DynValue::I32(array![1, 2].into_dyn().into());
+            let not_scalar = DynValue::from_scalars(DType::I32, &[2], &[vector]);
+            assert!(not_scalar.unwrap_err().is_instance_of::<PyValueError>(py));
         });
     }
 }
