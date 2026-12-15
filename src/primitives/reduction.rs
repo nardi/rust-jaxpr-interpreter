@@ -3,21 +3,31 @@
 //! The reduced axes are removed from the result. A reduction over an empty axis returns the
 //! identity element of the operation, for example zero for `reduce_sum`.
 
-use ndarray::{ArrayD, Axis, CowArray, IxDyn};
-use num_traits::{Bounded, Float, Zero};
+use std::ops::Not;
+
+use ndarray::{ArrayD, Axis, CowArray, IxDyn, Zip};
+use num_traits::{Bounded, Float, One, Zero};
 use pyo3::{PyResult, prelude::*, types::PyDict};
 
 use super::arithmetic::XlaArithmetic;
-use super::binary::maximum_with_nan;
+use super::binary::{maximum_with_nan, minimum_with_nan};
 use crate::dtype::{DynValue, unsupported_dtype_error};
 use crate::parse::parse_parameter;
+use crate::simd;
+
+/// The length below which a lane is reduced with a plain loop.
+const SHORT_LANE_LENGTH: usize = 64;
 
 /// The operation that combines the elements in a reduction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReductionOperation {
     Sum,
+    Prod,
     Max,
+    Min,
     And,
+    Or,
+    Xor,
 }
 
 /// A reduction primitive with the axes that it reduces.
@@ -34,8 +44,12 @@ impl Reduction {
     pub fn parse(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<Option<Self>> {
         let operation = match name {
             "reduce_sum" => ReductionOperation::Sum,
+            "reduce_prod" => ReductionOperation::Prod,
             "reduce_max" => ReductionOperation::Max,
+            "reduce_min" => ReductionOperation::Min,
             "reduce_and" => ReductionOperation::And,
+            "reduce_or" => ReductionOperation::Or,
+            "reduce_xor" => ReductionOperation::Xor,
             _ => return Ok(None),
         };
         let axes: Vec<usize> = parse_parameter(parameters, "axes")?;
@@ -49,8 +63,12 @@ impl Reduction {
     pub fn name(&self) -> &'static str {
         match self.operation {
             ReductionOperation::Sum => "reduce_sum",
+            ReductionOperation::Prod => "reduce_prod",
             ReductionOperation::Max => "reduce_max",
+            ReductionOperation::Min => "reduce_min",
             ReductionOperation::And => "reduce_and",
+            ReductionOperation::Or => "reduce_or",
+            ReductionOperation::Xor => "reduce_xor",
         }
     }
 
@@ -59,21 +77,48 @@ impl Reduction {
         let axes = &self.axes;
         let name = self.name();
         match self.operation {
-            // Integer sums wrap around on overflow, as in XLA.
+            // Integer sums and products wrap around on overflow, as in XLA.
             ReductionOperation::Sum => dispatch_elementwise_reduction!(name, value, {
-                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] =>
+                [I8, I16, I32, I64, U8, U16, U32, U64] =>
                     |array| reduce_axes(array, axes, Zero::zero(), XlaArithmetic::xla_add),
+                [F32, F64] => |array| reduce_axes_with_lane_fold(
+                    array, axes, Zero::zero(), &XlaArithmetic::xla_add, pairwise_sum
+                ),
             }),
-            // Integer maxima start from the smallest value of the type. Floating point maxima
-            // start from negative infinity and propagate NaN.
+            ReductionOperation::Prod => dispatch_elementwise_reduction!(name, value, {
+                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] =>
+                    |array| reduce_axes(array, axes, One::one(), XlaArithmetic::xla_mul),
+            }),
+            // Integer extrema start from the extreme value of the type. Floating point extrema
+            // start from infinity and propagate NaN. A boolean maximum is a logical or.
             ReductionOperation::Max => dispatch_elementwise_reduction!(name, value, {
+                [Bool] => |array| reduce_axes(array, axes, false, |a, b| a || b),
                 [I8, I16, I32, I64, U8, U16, U32, U64] =>
                     |array| reduce_axes(array, axes, Bounded::min_value(), Ord::max),
                 [F32, F64] =>
                     |array| reduce_axes(array, axes, Float::neg_infinity(), maximum_with_nan),
             }),
+            ReductionOperation::Min => dispatch_elementwise_reduction!(name, value, {
+                [Bool] => |array| reduce_axes(array, axes, true, |a, b| a && b),
+                [I8, I16, I32, I64, U8, U16, U32, U64] =>
+                    |array| reduce_axes(array, axes, Bounded::max_value(), Ord::min),
+                [F32, F64] =>
+                    |array| reduce_axes(array, axes, Float::infinity(), minimum_with_nan),
+            }),
             ReductionOperation::And => dispatch_elementwise_reduction!(name, value, {
                 [Bool] => |array| reduce_axes(array, axes, true, |a, b| a && b),
+                [I8, I16, I32, I64, U8, U16, U32, U64] =>
+                    |array| reduce_axes(array, axes, all_bits_set(), |a, b| a & b),
+            }),
+            ReductionOperation::Or => dispatch_elementwise_reduction!(name, value, {
+                [Bool] => |array| reduce_axes(array, axes, false, |a, b| a || b),
+                [I8, I16, I32, I64, U8, U16, U32, U64] =>
+                    |array| reduce_axes(array, axes, Zero::zero(), |a, b| a | b),
+            }),
+            ReductionOperation::Xor => dispatch_elementwise_reduction!(name, value, {
+                [Bool] => |array| reduce_axes(array, axes, false, |a, b| a ^ b),
+                [I8, I16, I32, I64, U8, U16, U32, U64] =>
+                    |array| reduce_axes(array, axes, Zero::zero(), |a, b| a ^ b),
             }),
         }
     }
@@ -97,6 +142,12 @@ macro_rules! dispatch_elementwise_reduction {
 
 use dispatch_elementwise_reduction;
 
+/// Return the integer with all bits set, which is the identity of a bitwise and. For a signed type
+/// this is -1, and `Bounded::max_value` would be wrong.
+fn all_bits_set<T: Zero + Not<Output = T>>() -> T {
+    !T::zero()
+}
+
 /// Reduce an array over the given axes by repeatedly combining elements, starting from an
 /// identity value. The identity is used so that reducing over an empty axis returns it. The
 /// reduced axes are removed from the result, matching the JAX reduction primitives.
@@ -109,20 +160,95 @@ fn reduce_axes<T>(
 where
     T: Copy,
 {
+    reduce_axes_with_lane_fold(array, axes, identity, &combine, |lane| {
+        fold_chunked(lane, identity, &combine)
+    })
+}
+
+/// Reduce an array over the given axes like `reduce_axes`, and combine the elements of each
+/// contiguous lane along the last axis with `fold_lane` instead of one element at a time.
+fn reduce_axes_with_lane_fold<T>(
+    array: &CowArray<T, IxDyn>,
+    axes: &[usize],
+    identity: T,
+    combine: &impl Fn(T, T) -> T,
+    fold_lane: impl Fn(&[T]) -> T,
+) -> ArrayD<T>
+where
+    T: Copy,
+{
     // Remove axes from highest to lowest, so that removing one does not shift the indices of the
     // axes still to be removed.
     let mut sorted_axes = axes.to_vec();
     sorted_axes.sort_unstable_by(|left, right| right.cmp(left));
 
-    let mut result = array.to_owned();
+    // The first reduction reads the operand directly, and the later ones read the owned result of
+    // the previous reduction.
+    let mut owned: Option<ArrayD<T>> = None;
     for axis in sorted_axes {
-        result = result.map_axis(Axis(axis), |lane| {
-            lane.iter().copied().fold(identity, |accumulator, element| {
-                combine(accumulator, element)
+        let current = match &owned {
+            Some(result) => result.view(),
+            None => array.view(),
+        };
+        let reduced = if axis + 1 == current.ndim() {
+            current.map_axis(Axis(axis), |lane| match lane.as_slice() {
+                Some(slice) => fold_lane(slice),
+                None => lane.iter().copied().fold(identity, combine),
             })
-        });
+        } else {
+            // The elements along an axis that is not the last are far apart in memory. Combining
+            // whole slices of the other axes reads the memory in order and vectorizes.
+            let mut reduced_shape = current.shape().to_vec();
+            reduced_shape.remove(axis);
+            let mut accumulator = ArrayD::from_elem(reduced_shape, identity);
+            for slice in current.axis_iter(Axis(axis)) {
+                Zip::from(&mut accumulator)
+                    .and(&slice)
+                    .for_each(|total, &element| *total = combine(*total, element));
+            }
+            accumulator
+        };
+        owned = Some(reduced);
     }
-    result
+    // A reduction over no axes returns a copy of the operand.
+    owned.unwrap_or_else(|| array.to_owned())
+}
+
+/// Combine the elements of a slice with a function that is associative and commutative and has
+/// `identity` as its neutral element.
+pub(super) fn fold_chunked<T: Copy>(values: &[T], identity: T, combine: &impl Fn(T, T) -> T) -> T {
+    // A short slice does not pay for the selection of the instruction set.
+    if values.len() < SHORT_LANE_LENGTH {
+        return values.iter().copied().fold(identity, combine);
+    }
+    simd::fold_elements(values, identity, combine)
+}
+
+/// Sum a slice of floating point values with pairwise summation.
+///
+/// The sum of a long slice is the sum of the sums of blocks of 1024 elements, and the block sums
+/// are added by recursively adding the sums of their two halves. The rounding error then grows
+/// with the logarithm of the length and not with the length itself.
+fn pairwise_sum<T: Float>(values: &[T]) -> T {
+    if values.len() < SHORT_LANE_LENGTH {
+        return values
+            .iter()
+            .copied()
+            .fold(T::zero(), |total, value| total + value);
+    }
+    pairwise_sum_of_sums(&simd::sum_blocks(values))
+}
+
+/// Add a slice of block sums by adding the sums of its two halves.
+fn pairwise_sum_of_sums<T: Float>(sums: &[T]) -> T {
+    if sums.len() <= 4 {
+        return sums
+            .iter()
+            .copied()
+            .fold(T::zero(), |total, value| total + value);
+    }
+    let (left, right) = sums.split_at(sums.len() / 2);
+    pairwise_sum_of_sums(left) + pairwise_sum_of_sums(right)
 }
 
 #[cfg(test)]
@@ -139,8 +265,12 @@ mod tests {
     fn reduction_name_returns_jax_names() {
         let names = [
             ReductionOperation::Sum,
+            ReductionOperation::Prod,
             ReductionOperation::Max,
+            ReductionOperation::Min,
             ReductionOperation::And,
+            ReductionOperation::Or,
+            ReductionOperation::Xor,
         ]
         .map(|operation| {
             Reduction {
@@ -149,7 +279,18 @@ mod tests {
             }
             .name()
         });
-        assert_eq!(names, ["reduce_sum", "reduce_max", "reduce_and"]);
+        assert_eq!(
+            names,
+            [
+                "reduce_sum",
+                "reduce_prod",
+                "reduce_max",
+                "reduce_min",
+                "reduce_and",
+                "reduce_or",
+                "reduce_xor"
+            ]
+        );
     }
 
     /// The `reduce_sum` reduction adds the int64 elements along an axis.
@@ -216,5 +357,141 @@ mod tests {
             let error = reduction.evaluate(&value).unwrap_err();
             assert!(error.is_instance_of::<PyTypeError>(py));
         });
+    }
+
+    /// The bitwise reductions of integers start from the identity of their operation.
+    #[test]
+    fn bitwise_reductions_of_int8_start_from_identity() {
+        let value = DynValue::I8(array![[0b0110i8, -1], [0b0011, 0b0101]].into_dyn().into());
+        let evaluate = |operation| {
+            Reduction {
+                operation,
+                axes: Box::new([1]),
+            }
+            .evaluate(&value)
+            .unwrap()
+        };
+        assert_value_eq!(
+            evaluate(ReductionOperation::And),
+            I8,
+            array![0b0110i8, 0b0001].into_dyn()
+        );
+        assert_value_eq!(
+            evaluate(ReductionOperation::Or),
+            I8,
+            array![-1i8, 0b0111].into_dyn()
+        );
+        assert_value_eq!(
+            evaluate(ReductionOperation::Xor),
+            I8,
+            array![!0b0110i8, 0b0110].into_dyn()
+        );
+    }
+
+    /// The `reduce_prod` and `reduce_min` reductions work on a float32 matrix.
+    #[test]
+    fn product_and_minimum_reduce_float32_matrix() {
+        let value = DynValue::F32(array![[2.0f32, 3.0], [4.0, f32::NAN]].into_dyn().into());
+        let product = Reduction {
+            operation: ReductionOperation::Prod,
+            axes: Box::new([0]),
+        };
+        let minimum = Reduction {
+            operation: ReductionOperation::Min,
+            axes: Box::new([0, 1]),
+        };
+        assert!(matches!(
+            &product.evaluate(&value).unwrap(),
+            DynValue::F32(array) if array[0] == 8.0 && array[1].is_nan()
+        ));
+        assert!(matches!(
+            &minimum.evaluate(&value).unwrap(),
+            DynValue::F32(array) if array[[]].is_nan()
+        ));
+    }
+
+    /// A reduction over no axes returns the operand, and a bitwise reduction rejects a float.
+    #[test]
+    fn reduction_without_axes_returns_operand() {
+        Python::initialize();
+        Python::attach(|py| {
+            let reduction = Reduction {
+                operation: ReductionOperation::Sum,
+                axes: Box::new([]),
+            };
+            let value = DynValue::I32(array![1, 2].into_dyn().into());
+            assert_value_eq!(
+                reduction.evaluate(&value).unwrap(),
+                I32,
+                array![1, 2].into_dyn()
+            );
+            let xor = Reduction {
+                operation: ReductionOperation::Xor,
+                axes: Box::new([0]),
+            };
+            let floats = DynValue::F32(array![1.0f32].into_dyn().into());
+            assert!(
+                xor.evaluate(&floats)
+                    .unwrap_err()
+                    .is_instance_of::<PyTypeError>(py)
+            );
+        });
+    }
+
+    /// The `pairwise_sum` function adds a short slice, a slice of one block with a remainder and a
+    /// slice of many blocks.
+    #[test]
+    fn pairwise_sum_adds_slices_of_different_lengths() {
+        for (length, expected) in [(10, 5.0f32), (1003, 501.5), (20_011, 10_005.5)] {
+            assert_eq!(pairwise_sum(&vec![0.5f32; length]), expected);
+        }
+    }
+
+    /// The `fold_chunked` function combines a short and a long slice.
+    #[test]
+    fn fold_chunked_combines_short_and_long_slices() {
+        let long: Vec<i32> = (0..1000).collect();
+        assert_eq!(fold_chunked(&long, i32::MIN, &Ord::max), 999);
+        assert_eq!(fold_chunked(&long[..5], i32::MIN, &Ord::max), 4);
+    }
+
+    /// The product reduction supports every integer and floating point dtype.
+    #[test]
+    fn product_supports_every_numeric_dtype() {
+        let reduction = Reduction {
+            operation: ReductionOperation::Prod,
+            axes: Box::new([0]),
+        };
+        macro_rules! check {
+            ($variant:ident, $type:ty) => {
+                let value = DynValue::$variant(array![2 as $type, 3 as $type].into_dyn().into());
+                let result = reduction.evaluate(&value).unwrap();
+                assert_value_eq!(result, $variant, arr0(6 as $type).into_dyn());
+            };
+        }
+        check!(I8, i8);
+        check!(I16, i16);
+        check!(I32, i32);
+        check!(I64, i64);
+        check!(U8, u8);
+        check!(U16, u16);
+        check!(U32, u32);
+        check!(U64, u64);
+        check!(F32, f32);
+        check!(F64, f64);
+    }
+
+    /// A reduction along the last axis of a transposed array reads lanes that are not
+    /// contiguous in memory.
+    #[test]
+    fn reduction_handles_non_contiguous_lanes() {
+        let matrix = array![[1i32, 2], [3, 4], [5, 6]];
+        let transposed = DynValue::I32(matrix.t().into_dyn().into());
+        let reduction = Reduction {
+            operation: ReductionOperation::Max,
+            axes: Box::new([1]),
+        };
+        let result = reduction.evaluate(&transposed).unwrap();
+        assert_value_eq!(result, I32, array![5i32, 6].into_dyn());
     }
 }
