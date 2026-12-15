@@ -161,6 +161,48 @@ def measure_sorting() -> tuple[float, float]:
     )
 
 
+def measure_matrix_product() -> tuple[float, float]:
+    """Time the product of two 512 by 512 `float64` matrices."""
+    rng = np.random.default_rng(0)
+    left = rng.normal(size=(512, 512))
+    right = rng.normal(size=(512, 512))
+    with jax.enable_x64():
+        oxijax_function = ojx.jit(jnp.matmul)
+        jax_function = jax.jit(jnp.matmul)
+        return (
+            measure_median(lambda: oxijax_function(left, right), 5),
+            measure_median(lambda: jax.block_until_ready(jax_function(left, right)), 5),
+        )
+
+
+def measure_decompositions() -> tuple[float, float]:
+    """Time a Cholesky, LU, QR, eigenvalue and singular value decomposition and a triangular
+    solve of 256 by 256 `float64` matrices."""
+    rng = np.random.default_rng(0)
+    matrix = rng.normal(size=(256, 256))
+    positive_definite = matrix @ matrix.T + 256 * np.eye(256)
+    lower = np.tril(matrix) + 256 * np.eye(256)
+
+    def decompose(general, symmetric, triangular):
+        return (
+            jnp.linalg.cholesky(symmetric),
+            jax.lax.linalg.lu(general),
+            jnp.linalg.qr(general),
+            jnp.linalg.eigh(symmetric),
+            jnp.linalg.svd(general),
+            jax.lax.linalg.triangular_solve(triangular, general, left_side=True, lower=True),
+        )
+
+    arguments = (matrix, positive_definite, lower)
+    with jax.enable_x64():
+        oxijax_function = ojx.jit(decompose)
+        jax_function = jax.jit(decompose)
+        return (
+            measure_median(lambda: oxijax_function(*arguments), 3),
+            measure_median(lambda: jax.block_until_ready(jax_function(*arguments)), 3),
+        )
+
+
 FIRST_CALL_SCRIPT = """
 import sys, time
 import numpy as np
@@ -225,6 +267,16 @@ TARGETS = (
         "Sorts of 2 * 10^6 values, compared with NumPy",
         6.0,
         measure_sorting,
+    ),
+    Target(
+        "Product of two 512 by 512 `float64` matrices, compared with `jax.jit`",
+        1.5,
+        measure_matrix_product,
+    ),
+    Target(
+        "Decompositions of 256 by 256 `float64` matrices, compared with `jax.jit`",
+        1.5,
+        measure_decompositions,
     ),
     Target("First call of 60 equations, compared with `jax.jit`", 0.2, measure_first_call),
 )
