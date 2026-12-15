@@ -40,6 +40,7 @@ mod spectral;
 mod triangular;
 mod unary;
 mod window;
+mod xla_call;
 
 use pyo3::{
     exceptions::{PyNotImplementedError, PyValueError},
@@ -80,6 +81,7 @@ pub use spectral::{Eigh, Svd};
 pub use triangular::{Cholesky, TriangularSolve};
 pub use unary::UnaryOperation;
 pub use window::{ReduceWindow, SelectAndGatherAdd, SelectAndScatterAdd};
+pub use xla_call::XlaCall;
 
 /// A primitive with its parameters.
 #[derive(Debug)]
@@ -135,6 +137,7 @@ pub enum Primitive {
     Scan(Scan),
     Callback(Callback),
     FfiCall(FfiCall),
+    XlaCall(XlaCall),
     Call(Call),
     CustomLinearSolve(CustomLinearSolve),
     PlatformIndex(PlatformIndex),
@@ -302,6 +305,7 @@ impl Primitive {
             Primitive::Scan(scan) => scan.output_count(),
             Primitive::Callback(callback) => callback.output_count(),
             Primitive::FfiCall(call) => call.output_count(),
+            Primitive::XlaCall(call) => call.output_count(),
             Primitive::Call(call) => call.output_count(),
             Primitive::CustomLinearSolve(solve) => solve.output_count(),
             Primitive::PlatformIndex(_) => 1,
@@ -491,6 +495,7 @@ impl Primitive {
             Primitive::Scan(scan) => scan.evaluate(inputs),
             Primitive::Callback(callback) => callback.evaluate(inputs),
             Primitive::FfiCall(call) => call.evaluate(inputs),
+            Primitive::XlaCall(call) => call.evaluate(inputs),
             Primitive::Call(call) => call.evaluate(inputs),
             Primitive::CustomLinearSolve(solve) => solve.evaluate(inputs),
             Primitive::PlatformIndex(platform) => Ok(vec![platform.evaluate()]),

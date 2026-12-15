@@ -33,6 +33,13 @@ For `ojx.filter_jit`, also install Equinox, for example with the `equinox` extra
 pip install "oxijax[equinox] @ git+https://github.com/nardi/rust-jaxpr-interpreter"
 ```
 
+To run primitives that oxijax does not implement, also install `cyxla` and its CPU
+plugin:
+
+```bash
+pip install cyxla cyxla-pjrt-cpu
+```
+
 oxijax needs JAX 0.10 and Python 3.11 or later.
 
 ## Usage
@@ -180,8 +187,8 @@ arrays.
 - Primitives without a native implementation, such as the primitives of Equinox, Lineax
   and `klujax`. When it parses a Jaxpr, oxijax traces the `impl` rule of each such
   primitive and evaluates the resulting Jaxpr instead. An `impl` rule does not trace to
-  JAX operations if it reads concrete values, for example. The primitive then raises
-  `NotImplementedError`.
+  JAX operations if it reads concrete values, for example. The primitive then runs with
+  the XLA fallback, or else raises `NotImplementedError`.
 
   The tests check the Equinox and Lineax primitives `linear_solve`, `vprim`,
   `unvmap_any`, `unvmap_all`, `unvmap_max`, `maybe_set`, `select_if_vmap`,
@@ -197,6 +204,15 @@ arrays.
 
   A primitive of another library is evaluated through `ffi_call` when its `impl` rule
   calls `jax.ffi.ffi_call`. The tests call the LAPACK handlers in `jaxlib`.
+- The XLA fallback. A primitive without a native implementation, and without an `impl`
+  rule that traces to supported primitives, runs as an XLA program if `cyxla` is
+  installed. oxijax lowers the equation to StableHLO with `cyxla.lower`, compiles it
+  when the equation is parsed and runs it from native code without the GIL. `cyxla`
+  stores the compiled programs in `~/.cache/cyxla`, so a later process does not compile
+  the same equation again.
+
+  The tests check `bcoo_sort_indices`, `bcoo_transpose`, a QR
+  decomposition with pivoting and a Schur decomposition with `select_callable`.
 - Random numbers with the Threefry-2x32 generator, for typed keys from `jax.random.key`
   and legacy keys from `jax.random.PRNGKey`. The primitives are `random_seed`,
   `random_split`, `random_fold_in`, `random_bits`, `random_wrap`, `random_unwrap`,
@@ -287,6 +303,16 @@ arrays.
   `UNIMPLEMENTED`, so a handler that calls them raises `RuntimeError`. A handler is
   native code and can corrupt the memory of the process if it writes outside of its
   buffers.
+- The XLA fallback needs `cyxla` and `cyxla-pjrt-cpu`. It supports the CPU, the dtypes
+  of `cyxla` and at most 8 inputs and 8 outputs for each equation. A program is compiled
+  for the shapes of the equation, so the first run of a new equation takes as long as an
+  XLA compilation. Each run copies the inputs into buffers of the plugin and the outputs
+  back.
+
+  A primitive whose XLA lowering calls Python, such as `spsolve` in
+  `jax.experimental.sparse.linalg`, is not supported. The fallback supports only the
+  `cyxla` ABI version 5, and another version raises `NotImplementedError`. A failed
+  fallback adds a note to the `NotImplementedError` for the primitive.
 - A program that contains another primitive raises `NotImplementedError`.
 
 ### Next steps

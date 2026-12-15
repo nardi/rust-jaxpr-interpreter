@@ -90,7 +90,7 @@ struct BufferDescription {
 macro_rules! define_memory_functions {
     ($($variant:ident: $element:ty, $name:literal, $kind:literal, $size:literal;)*) => {
         /// Return the address of the first element of the array in a value.
-        fn read_data_pointer(value: &DynValue) -> *mut c_void {
+        pub(super) fn read_data_pointer(value: &DynValue) -> *mut c_void {
             match value {
                 $(DynValue::$variant(array) => array.as_ptr().cast_mut().cast(),)*
             }
@@ -106,7 +106,7 @@ macro_rules! define_memory_functions {
         /// Create an array with the layout, filled with the default element of the dtype. If
         /// `source` is a value with the same dtype and shape, the array contains its elements.
         /// The result is the value and the address of its first element.
-        fn allocate_with_layout<'a>(
+        pub(super) fn allocate_with_layout<'a>(
             dtype: DType,
             shape: &[usize],
             layout: &[usize],
@@ -143,7 +143,7 @@ fn create_with_layout<T: Default + Clone>(shape: &[usize], layout: &[usize]) -> 
 
 /// Return whether the memory of the value has the layout and the alignment that a handler expects.
 /// The interpreter passes such a value without a copy.
-fn has_layout(value: &DynValue, layout: &[usize]) -> bool {
+pub(super) fn has_layout(value: &DynValue, layout: &[usize]) -> bool {
     if value.shape().contains(&0) {
         return true;
     }

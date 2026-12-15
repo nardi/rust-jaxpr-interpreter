@@ -18,7 +18,7 @@ use crate::dtype::{DType, DynValue, with_dtypes};
 use crate::jaxpr::{
     AbstractValue, Atom, ClosedJaxpr, Equation, InputVariable, Jaxpr, VariableIndex,
 };
-use crate::primitives::{Call, Callback, FfiCall, Primitive, parse_primitive};
+use crate::primitives::{Call, Callback, FfiCall, Primitive, XlaCall, parse_primitive};
 
 /// Define `PyDynArray`, with one variant for each dtype in `with_dtypes`.
 macro_rules! define_py_dyn_array {
@@ -191,12 +191,13 @@ const KEY_LOWERED_PRIMITIVES: [&str; 16] = [
     "sort",
 ];
 
-/// Return a call of the Jaxpr that `oxijax._lowering.lower_equation` creates for an equation whose
-/// primitive has no native implementation.
+/// Return a primitive that computes an equation whose primitive has no native implementation.
 ///
-/// The Jaxpr applies the `impl` rule of the primitive. If the lowering fails, the function
-/// returns `error`, which reports the unsupported primitive, and the exception of the lowering is
-/// its cause.
+/// The function first creates a call of the Jaxpr that `oxijax._lowering.lower_equation`
+/// returns, which applies the `impl` rule of the primitive. If the lowering fails, the function
+/// creates an `XlaCall`, which runs the primitive with XLA. If both fail, the function returns
+/// `error`, which reports the unsupported primitive. The exception of the lowering is its cause,
+/// and a note contains the exception of the XLA compilation.
 fn lower_unsupported_equation(equation: &Bound<'_, PyAny>, error: PyErr) -> PyResult<Primitive> {
     let py = equation.py();
     let lowered = py
@@ -207,10 +208,19 @@ fn lower_unsupported_equation(equation: &Bound<'_, PyAny>, error: PyErr) -> PyRe
         Ok(lowered) => Ok(Primitive::Call(Call {
             callee: parse_closed_jaxpr(&lowered)?,
         })),
-        Err(cause) => {
-            error.set_cause(py, Some(cause));
-            Err(error)
-        }
+        Err(cause) => match XlaCall::parse(equation) {
+            Ok(call) => Ok(Primitive::XlaCall(call)),
+            Err(xla_error) => {
+                error.set_cause(py, Some(cause));
+                error.value(py).call_method1(
+                    "add_note",
+                    (format!(
+                        "The XLA program for the primitive failed: {xla_error}"
+                    ),),
+                )?;
+                Err(error)
+            }
+        },
     }
 }
 
