@@ -152,14 +152,11 @@ use select_between_cases_of_each_dtype;
 /// Select elementwise between two arrays according to a boolean predicate array, taking the value
 /// from `case_true` where the predicate is true and from `case_false` where it is false. The
 /// predicate is a scalar or has the shape of the cases.
-fn select_elementwise<T>(
+fn select_elementwise<T: Copy>(
     predicate: &CowArray<bool, IxDyn>,
     case_false: &CowArray<T, IxDyn>,
     case_true: &CowArray<T, IxDyn>,
-) -> PyResult<ArrayD<T>>
-where
-    T: Copy,
-{
+) -> PyResult<ArrayD<T>> {
     let shape = case_false.shape();
     let predicate = if predicate.ndim() == 0 {
         predicate.broadcast(IxDyn(shape))
@@ -186,6 +183,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    //! Tests for the `select_n` primitive.
+
     use super::*;
     use crate::dtype::assert_value_eq;
     use ndarray::array;

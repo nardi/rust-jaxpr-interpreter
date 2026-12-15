@@ -23,3 +23,12 @@ pulp = { version = "0.22.3", features = ["x86-v4"] }
 faer = { version = "0.24.4", default-features = false, features = ["std", "rayon", "linalg"] }
 rustfft = "6.4.1"
 rayon = "1.12"
+
+[package.metadata.presmod]
+package = "oxijax"
+
+[package.metadata.presmod.lint.per-path-rules]
+# `Primitive` contains the nested Jaxprs of the higher-order primitives, and a `Jaxpr` contains
+# equations that use a `Primitive`. This import cycle is inherent in the data model.
+"src/jaxpr.rs" = { PM014 = "off" }
+"src/primitives/mod.rs" = { PM014 = "off" }
