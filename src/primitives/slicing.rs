@@ -271,7 +271,13 @@ fn read_scalar_index(primitive: &str, value: &DynValue) -> PyResult<i64> {
         DynValue::U16(array) => i64::from(array[IxDyn(&[])]),
         DynValue::U32(array) => i64::from(array[IxDyn(&[])]),
         DynValue::U64(array) => i64::try_from(array[IxDyn(&[])]).unwrap_or(i64::MAX),
-        DynValue::Bool(_) | DynValue::F32(_) | DynValue::F64(_) => {
+        DynValue::Bool(_)
+        | DynValue::F16(_)
+        | DynValue::BF16(_)
+        | DynValue::F32(_)
+        | DynValue::F64(_)
+        | DynValue::C64(_)
+        | DynValue::C128(_) => {
             return Err(PyTypeError::new_err(format!(
                 "The primitive `{primitive}` expects start indices of an integer dtype, but \
                  received `{}`.",

@@ -8,6 +8,7 @@
 
 use faer::{Accum, MatMut, MatRef, Par, linalg::matmul::matmul};
 use ndarray::{ArrayD, ArrayViewD, CowArray, IxDyn};
+use num_complex::Complex;
 use pyo3::{PyResult, prelude::*, types::PyDict};
 
 use super::arithmetic::XlaArithmetic;
@@ -64,8 +65,14 @@ impl DotGeneral {
             None => return Err(unsupported_dtypes_error("dot_general", left, right)),
         };
         // The products accumulate in the dtype of the result, so both operands are converted first.
+        // A half-precision result accumulates in `float32` and is rounded at the end.
+        let accumulation_dtype = if result_dtype.is_half() {
+            DType::F32
+        } else {
+            result_dtype
+        };
         let conversion = ConvertElementType {
-            new_dtype: result_dtype,
+            new_dtype: accumulation_dtype,
         };
         let left = conversion.evaluate(left);
         let right = conversion.evaluate(right);
@@ -76,6 +83,12 @@ impl DotGeneral {
             }
             (DynValue::F64(left), DynValue::F64(right)) => {
                 Ok(DynValue::F64(layout.multiply_floats(left, right).into()))
+            }
+            (DynValue::C64(left), DynValue::C64(right)) => {
+                Ok(DynValue::C64(layout.multiply_complex(left, right).into()))
+            }
+            (DynValue::C128(left), DynValue::C128(right)) => {
+                Ok(DynValue::C128(layout.multiply_complex(left, right).into()))
             }
             (DynValue::I8(left), DynValue::I8(right)) => {
                 Ok(DynValue::I8(layout.multiply_integers(left, right).into()))
@@ -103,7 +116,7 @@ impl DotGeneral {
             }
             _ => Err(unsupported_dtype_error("dot_general", left)),
         };
-        result
+        result.map(|value| value.narrow_to_half(result_dtype))
     }
 
     /// Check the dimension numbers against the operand shapes and compute the layout of the
@@ -232,6 +245,35 @@ impl ProductLayout {
     fn result_array<T>(&self, values: Vec<T>) -> ArrayD<T> {
         ArrayD::from_shape_vec(IxDyn(&self.result_shape), values)
             .expect("The product has one element for each index of its shape.")
+    }
+
+    /// Multiply complex operands with four products of the real and imaginary parts, which `faer`
+    /// computes.
+    fn multiply_complex<T: Real>(
+        &self,
+        left: &CowArray<Complex<T>, IxDyn>,
+        right: &CowArray<Complex<T>, IxDyn>,
+    ) -> ArrayD<Complex<T>> {
+        let split = |array: &CowArray<Complex<T>, IxDyn>| {
+            (
+                CowArray::from(array.mapv(|element| element.re)),
+                CowArray::from(array.mapv(|element| element.im)),
+            )
+        };
+        let ((left_real, left_imaginary), (right_real, right_imaginary)) =
+            (split(left), split(right));
+        let real_real = self.multiply_floats(&left_real, &right_real);
+        let imaginary_imaginary = self.multiply_floats(&left_imaginary, &right_imaginary);
+        let real_imaginary = self.multiply_floats(&left_real, &right_imaginary);
+        let imaginary_real = self.multiply_floats(&left_imaginary, &right_real);
+        let mut result = ArrayD::from_elem(real_real.raw_dim(), Complex::new(T::zero(), T::zero()));
+        ndarray::Zip::from(&mut result)
+            .and(&real_real)
+            .and(&imaginary_imaginary)
+            .and(&real_imaginary)
+            .and(&imaginary_real)
+            .for_each(|element, &rr, &ii, &ri, &ir| *element = Complex::new(rr - ii, ri + ir));
+        result
     }
 
     /// Multiply floating point operands with `faer`.

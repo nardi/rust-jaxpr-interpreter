@@ -139,6 +139,44 @@ macro_rules! implement_indexable_float {
 
 implement_indexable_float!(f32, f64);
 
+/// Implement `Indexable` for a half-precision floating point type.
+macro_rules! implement_indexable_half {
+    ($($element:ty),+) => {
+        $(impl Indexable for $element {
+            fn default_fill() -> Self {
+                <$element>::NAN
+            }
+
+            fn from_fill(fill: FillValue) -> Self {
+                match fill {
+                    FillValue::Boolean(value) => <$element>::from_f64(f64::from(u8::from(value))),
+                    FillValue::Integer(value) => <$element>::from_f64(value as f64),
+                    FillValue::Float(value) => <$element>::from_f64(value),
+                }
+            }
+        })+
+    };
+}
+
+implement_indexable_half!(half::f16, half::bf16);
+
+/// Implement `Indexable` for a complex type, where a fill value is the real part.
+macro_rules! implement_indexable_complex {
+    ($($element:ty),+) => {
+        $(impl Indexable for num_complex::Complex<$element> {
+            fn default_fill() -> Self {
+                num_complex::Complex::new(<$element>::NAN, <$element>::NAN)
+            }
+
+            fn from_fill(fill: FillValue) -> Self {
+                num_complex::Complex::new(<$element>::from_fill(fill), 0.0)
+            }
+        })+
+    };
+}
+
+implement_indexable_complex!(f32, f64);
+
 impl Indexable for bool {
     fn default_fill() -> Self {
         true
@@ -445,6 +483,61 @@ macro_rules! implement_scattered_float {
 
 implement_scattered_float!(f32, f64);
 
+/// Implement `Scattered` for a half-precision floating point type. The arithmetic rounds to the
+/// half-precision type after each operation, as XLA does.
+macro_rules! implement_scattered_half {
+    ($($element:ty),+) => {
+        $(impl Scattered for $element {
+            fn combine(operation: ScatterOperation, current: Self, update: Self) -> Self {
+                let (current_wide, update_wide) = (current.to_f32(), update.to_f32());
+                let combined = match operation {
+                    ScatterOperation::Replace => return update,
+                    ScatterOperation::Add => current_wide + update_wide,
+                    ScatterOperation::Subtract => current_wide - update_wide,
+                    ScatterOperation::Multiply => current_wide * update_wide,
+                    ScatterOperation::Minimum => minimum_with_nan(current_wide, update_wide),
+                    ScatterOperation::Maximum => maximum_with_nan(current_wide, update_wide),
+                };
+                <$element>::from_f32(combined)
+            }
+        })+
+    };
+}
+
+implement_scattered_half!(half::f16, half::bf16);
+
+/// Implement `Scattered` for a complex type. The minimum and the maximum use the order of `sort`.
+macro_rules! implement_scattered_complex {
+    ($($element:ty),+) => {
+        $(impl Scattered for num_complex::Complex<$element> {
+            fn combine(operation: ScatterOperation, current: Self, update: Self) -> Self {
+                match operation {
+                    ScatterOperation::Replace => update,
+                    ScatterOperation::Add => current + update,
+                    ScatterOperation::Subtract => current - update,
+                    ScatterOperation::Multiply => current * update,
+                    ScatterOperation::Minimum => {
+                        if update.re < current.re || (update.re == current.re && update.im < current.im) {
+                            update
+                        } else {
+                            current
+                        }
+                    }
+                    ScatterOperation::Maximum => {
+                        if update.re > current.re || (update.re == current.re && update.im > current.im) {
+                            update
+                        } else {
+                            current
+                        }
+                    }
+                }
+            }
+        })+
+    };
+}
+
+implement_scattered_complex!(f32, f64);
+
 /// The elements of `bool` are combined as XLA combines the type `PRED`. The sum is the logical
 /// or, the product is the logical and, and the difference is the exclusive or.
 impl Scattered for bool {
@@ -526,7 +619,9 @@ impl Scatter {
                 }
             };
         }
-        scatter_pair!(Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64)
+        scatter_pair!(
+            Bool, I8, I16, I32, I64, U8, U16, U32, U64, F16, BF16, F32, F64, C64, C128
+        )
     }
 
     /// Combine the windows of an array of updates into a copy of an array.
@@ -734,7 +829,13 @@ impl IndexArray {
             DynValue::U64(array) => {
                 convert!(array, |&index| i64::try_from(index).unwrap_or(i64::MAX))
             }
-            DynValue::Bool(_) | DynValue::F32(_) | DynValue::F64(_) => {
+            DynValue::Bool(_)
+            | DynValue::F16(_)
+            | DynValue::BF16(_)
+            | DynValue::F32(_)
+            | DynValue::F64(_)
+            | DynValue::C64(_)
+            | DynValue::C128(_) => {
                 return Err(PyTypeError::new_err(format!(
                     "The primitive `{primitive}` expects indices of an integer dtype, but \
                      received `{}`.",
@@ -1528,5 +1629,73 @@ class Mode(enum.Enum):
             };
         }
         read_all!(I8: i8, I16: i16, I32: i32, I64: i64, U8: u8, U16: u16, U32: u32, U64: u64);
+    }
+
+    /// The fill values of half-precision and complex types convert from each kind of fill value.
+    #[test]
+    fn fill_values_convert_to_half_and_complex_elements() {
+        use num_complex::Complex;
+        assert_eq!(
+            half::f16::from_fill(FillValue::Boolean(true)),
+            half::f16::ONE
+        );
+        assert_eq!(
+            half::bf16::from_fill(FillValue::Integer(-3)),
+            half::bf16::from_f32(-3.0)
+        );
+        assert_eq!(
+            half::f16::from_fill(FillValue::Float(0.5)),
+            half::f16::from_f32(0.5)
+        );
+        assert!(half::f16::default_fill().is_nan());
+        assert_eq!(
+            Complex::<f32>::from_fill(FillValue::Integer(2)),
+            Complex::new(2.0, 0.0)
+        );
+        assert!(Complex::<f64>::default_fill().im.is_nan());
+    }
+
+    /// Every scatter operation combines half-precision and complex elements.
+    #[test]
+    fn scatter_operations_combine_half_and_complex_elements() {
+        use num_complex::Complex;
+        let operations = [
+            ScatterOperation::Replace,
+            ScatterOperation::Add,
+            ScatterOperation::Subtract,
+            ScatterOperation::Multiply,
+            ScatterOperation::Minimum,
+            ScatterOperation::Maximum,
+        ];
+        let half_current = half::f16::from_f32(2.0);
+        let half_update = half::f16::from_f32(3.0);
+        let expected_half = [3.0, 5.0, -1.0, 6.0, 2.0, 3.0];
+        for (operation, expected) in operations.into_iter().zip(expected_half) {
+            let combined = half::f16::combine(operation, half_current, half_update);
+            assert_eq!(combined.to_f32(), expected);
+        }
+        let current = Complex::new(2.0f64, 1.0);
+        let update = Complex::new(2.0f64, 3.0);
+        let expected_complex = [
+            update,
+            Complex::new(4.0, 4.0),
+            Complex::new(0.0, -2.0),
+            Complex::new(1.0, 8.0),
+            current,
+            update,
+        ];
+        for (operation, expected) in operations.into_iter().zip(expected_complex) {
+            assert_eq!(Complex::combine(operation, current, update), expected);
+        }
+        // An update with the smaller real part is the minimum and the other is the maximum.
+        let smaller = Complex::new(1.0f64, 9.0);
+        assert_eq!(
+            Complex::combine(ScatterOperation::Minimum, current, smaller),
+            smaller
+        );
+        assert_eq!(
+            Complex::combine(ScatterOperation::Maximum, smaller, current),
+            current
+        );
     }
 }

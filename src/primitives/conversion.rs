@@ -9,6 +9,7 @@
 //! are read in the native byte order, which is the order that NumPy uses for `view`.
 
 use ndarray::{ArrayD, CowArray, IxDyn};
+use num_complex::Complex;
 use num_traits::AsPrimitive;
 use pyo3::{
     PyResult,
@@ -44,6 +45,8 @@ trait NumericCast:
     + AsPrimitive<u16>
     + AsPrimitive<u32>
     + AsPrimitive<u64>
+    + AsPrimitive<half::f16>
+    + AsPrimitive<half::bf16>
     + AsPrimitive<f32>
     + AsPrimitive<f64>
 {
@@ -61,6 +64,8 @@ impl<T> NumericCast for T where
         + AsPrimitive<u16>
         + AsPrimitive<u32>
         + AsPrimitive<u64>
+        + AsPrimitive<half::f16>
+        + AsPrimitive<half::bf16>
         + AsPrimitive<f32>
         + AsPrimitive<f64>
 {
@@ -79,8 +84,54 @@ fn convert_numeric<'r, T: NumericCast>(array: &CowArray<T, IxDyn>, target: DType
         DType::U16 => DynValue::U16(array.mapv(AsPrimitive::as_).into()),
         DType::U32 => DynValue::U32(array.mapv(AsPrimitive::as_).into()),
         DType::U64 => DynValue::U64(array.mapv(AsPrimitive::as_).into()),
+        DType::F16 => DynValue::F16(array.mapv(AsPrimitive::as_).into()),
+        DType::BF16 => DynValue::BF16(array.mapv(AsPrimitive::as_).into()),
         DType::F32 => DynValue::F32(array.mapv(AsPrimitive::as_).into()),
         DType::F64 => DynValue::F64(array.mapv(AsPrimitive::as_).into()),
+        DType::C64 => DynValue::C64(
+            array
+                .mapv(|element| Complex::new(AsPrimitive::<f32>::as_(element), 0.0))
+                .into(),
+        ),
+        DType::C128 => DynValue::C128(
+            array
+                .mapv(|element| Complex::new(AsPrimitive::<f64>::as_(element), 0.0))
+                .into(),
+        ),
+    }
+}
+
+/// Cast each element of a complex array to the target dtype. A cast to a complex dtype casts the
+/// real and imaginary parts, a cast to boolean compares each element with zero, and a cast to
+/// another dtype discards the imaginary part.
+fn convert_complex<'r, T: NumericCast>(
+    array: &CowArray<Complex<T>, IxDyn>,
+    target: DType,
+) -> DynValue<'r> {
+    match target {
+        // Like JAX, a conversion to a real dtype drops the imaginary part first.
+        DType::Bool => DynValue::Bool(array.mapv(|element| element.re != T::zero()).into()),
+        DType::C64 => DynValue::C64(
+            array
+                .mapv(|element| {
+                    Complex::new(
+                        AsPrimitive::<f32>::as_(element.re),
+                        AsPrimitive::<f32>::as_(element.im),
+                    )
+                })
+                .into(),
+        ),
+        DType::C128 => DynValue::C128(
+            array
+                .mapv(|element| {
+                    Complex::new(
+                        AsPrimitive::<f64>::as_(element.re),
+                        AsPrimitive::<f64>::as_(element.im),
+                    )
+                })
+                .into(),
+        ),
+        _ => convert_numeric(&array.mapv(|element| element.re).into(), target),
     }
 }
 
@@ -110,8 +161,12 @@ impl ConvertElementType {
             DynValue::U16(array) => convert_numeric(array, target),
             DynValue::U32(array) => convert_numeric(array, target),
             DynValue::U64(array) => convert_numeric(array, target),
+            DynValue::F16(array) => convert_numeric(array, target),
+            DynValue::BF16(array) => convert_numeric(array, target),
             DynValue::F32(array) => convert_numeric(array, target),
             DynValue::F64(array) => convert_numeric(array, target),
+            DynValue::C64(array) => convert_complex(array, target),
+            DynValue::C128(array) => convert_complex(array, target),
         }
     }
 }
@@ -158,6 +213,29 @@ macro_rules! impl_native_bytes {
 
 impl_native_bytes!(i8, i16, i32, i64, u8, u16, u32, u64, f32, f64);
 
+/// Implement `NativeBytes` for a half-precision type, which stores its bits in a `u16`.
+macro_rules! impl_half_native_bytes {
+    ($($element:ty),+ $(,)?) => {
+        $(
+            impl NativeBytes for $element {
+                const SIZE: usize = 2;
+
+                fn append_native_bytes(self, bytes: &mut Vec<u8>) {
+                    bytes.extend_from_slice(&self.to_bits().to_ne_bytes());
+                }
+
+                fn from_native_bytes(chunk: &[u8]) -> Self {
+                    let mut buffer = [0u8; 2];
+                    buffer.copy_from_slice(chunk);
+                    <$element>::from_bits(u16::from_ne_bytes(buffer))
+                }
+            }
+        )+
+    };
+}
+
+impl_half_native_bytes!(half::f16, half::bf16);
+
 /// Reinterpret the bytes of each element of `array` as elements of the dtype `target`.
 fn bitcast_array<'r, S: NativeBytes>(
     array: &CowArray<S, IxDyn>,
@@ -197,11 +275,20 @@ fn bitcast_array<'r, S: NativeBytes>(
         DType::U64 => Ok(DynValue::U64(
             reinterpret_bytes::<u64>(&bytes, source_shape, S::SIZE)?.into(),
         )),
+        DType::F16 => Ok(DynValue::F16(
+            reinterpret_bytes::<half::f16>(&bytes, source_shape, S::SIZE)?.into(),
+        )),
+        DType::BF16 => Ok(DynValue::BF16(
+            reinterpret_bytes::<half::bf16>(&bytes, source_shape, S::SIZE)?.into(),
+        )),
         DType::F32 => Ok(DynValue::F32(
             reinterpret_bytes::<f32>(&bytes, source_shape, S::SIZE)?.into(),
         )),
         DType::F64 => Ok(DynValue::F64(
             reinterpret_bytes::<f64>(&bytes, source_shape, S::SIZE)?.into(),
+        )),
+        DType::C64 | DType::C128 => Err(PyTypeError::new_err(
+            "The primitive `bitcast_convert_type` does not support complex dtypes.",
         )),
     }
 }
@@ -278,8 +365,13 @@ impl BitcastConvertType {
             DynValue::U16(array) => bitcast_array(array, target),
             DynValue::U32(array) => bitcast_array(array, target),
             DynValue::U64(array) => bitcast_array(array, target),
+            DynValue::F16(array) => bitcast_array(array, target),
+            DynValue::BF16(array) => bitcast_array(array, target),
             DynValue::F32(array) => bitcast_array(array, target),
             DynValue::F64(array) => bitcast_array(array, target),
+            DynValue::C64(_) | DynValue::C128(_) => Err(PyTypeError::new_err(
+                "The primitive `bitcast_convert_type` does not support complex dtypes.",
+            )),
         }
     }
 }
@@ -464,6 +556,29 @@ mod tests {
         Python::attach(|py| {
             let error = derive_bitcast_shape::<u32>(&[], 1).unwrap_err();
             assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+
+    /// The `bitcast_convert_type` primitive raises a `TypeError` for a complex operand and for a
+    /// complex target.
+    #[test]
+    fn bitcast_rejects_complex_dtypes() {
+        Python::initialize();
+        Python::attach(|py| {
+            let complex_value = DynValue::C64(array![Complex::new(1.0f32, 2.0)].into_dyn().into());
+            let error = BitcastConvertType {
+                new_dtype: DType::F32,
+            }
+            .evaluate(&complex_value)
+            .unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+            let integer_value = DynValue::U32(array![1u32].into_dyn().into());
+            let error = BitcastConvertType {
+                new_dtype: DType::C64,
+            }
+            .evaluate(&integer_value)
+            .unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
         });
     }
 }

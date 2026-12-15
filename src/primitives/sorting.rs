@@ -183,6 +183,68 @@ macro_rules! implement_float_sortable {
 
 implement_float_sortable!(f32 => u32, f64 => u64);
 
+/// Implement `Sortable` and `RadixKey` for a half-precision floating point type, with the same
+/// keys as `implement_float_sortable`.
+macro_rules! implement_half_sortable {
+    ($($element:ty),+) => {
+        $(
+            impl Sortable for $element {
+                fn sort_compare(self, other: Self) -> Ordering {
+                    self.to_f32().sort_compare(other.to_f32())
+                }
+
+                fn total_compare(self, other: Self) -> Ordering {
+                    self.total_cmp(&other)
+                }
+
+                fn sort_lane(lane: &mut [Self], scratch: &mut Vec<Self>) {
+                    sort_lane_with_key(lane, scratch);
+                }
+            }
+
+            impl RadixKey for $element {
+                const KEY_BYTES: usize = 2;
+
+                fn radix_key(self) -> u64 {
+                    if self.is_nan() {
+                        return u64::from(u16::MAX);
+                    }
+                    // The bits of `-0.0` become the bits of `0.0`.
+                    let bits = if self.to_f32() == 0.0 { 0 } else { self.to_bits() };
+                    let key = if bits & 0x8000 == 0 { bits ^ 0x8000 } else { !bits };
+                    u64::from(key)
+                }
+            }
+        )+
+    };
+}
+
+implement_half_sortable!(half::f16, half::bf16);
+
+/// Implement `Sortable` for a complex type, which is ordered by the real part first and by the
+/// imaginary part second, as XLA orders complex numbers.
+macro_rules! implement_complex_sortable {
+    ($($element:ty),+) => {
+        $(
+            impl Sortable for num_complex::Complex<$element> {
+                fn sort_compare(self, other: Self) -> Ordering {
+                    self.re
+                        .sort_compare(other.re)
+                        .then_with(|| self.im.sort_compare(other.im))
+                }
+
+                fn total_compare(self, other: Self) -> Ordering {
+                    self.re
+                        .total_compare(other.re)
+                        .then_with(|| self.im.total_compare(other.im))
+                }
+            }
+        )+
+    };
+}
+
+implement_complex_sortable!(f32, f64);
+
 /// The `sort` primitive, which sorts operands along one axis.
 ///
 /// The operands are sorted together. The first `num_keys` operands are the keys, which are
@@ -352,7 +414,9 @@ fn refine_permutation(key: &DynValue, length: usize, permutation: &mut [usize]) 
             }
         };
     }
-    refine_variants!(Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64);
+    refine_variants!(
+        Bool, I8, I16, I32, I64, U8, U16, U32, U64, F16, BF16, F32, F64, C64, C128
+    );
 }
 
 /// Create an array with the elements of each lane in the order of a permutation.
@@ -419,7 +483,8 @@ impl TopK {
                 }
             };
         }
-        let (values, positions) = select_variants!(I8, I16, I32, I64, U8, U16, U32, U64, F32, F64)?;
+        let (values, positions) =
+            select_variants!(I8, I16, I32, I64, U8, U16, U32, U64, F16, BF16, F32, F64)?;
         Ok(vec![values, DynValue::I32(positions.into())])
     }
 }
@@ -699,5 +764,32 @@ mod tests {
         let outputs = TopK { k: 3, axis: 1 }.evaluate(&input).unwrap();
         assert_value_eq!(outputs[0], I32, array![[5, 5, 2]].into_dyn());
         assert_value_eq!(outputs[1], I32, array![[1, 2, 3]].into_dyn());
+    }
+
+    /// The radix keys of half-precision values order NaN last and treat both zeros as equal.
+    #[test]
+    fn half_radix_keys_order_values() {
+        for key_of in [
+            |value: f32| half::f16::from_f32(value).radix_key(),
+            |value: f32| half::bf16::from_f32(value).radix_key(),
+        ] {
+            assert_eq!(key_of(-0.0), key_of(0.0));
+            assert!(key_of(-1.0) < key_of(-0.0));
+            assert!(key_of(1.0) < key_of(2.0));
+            assert!(key_of(f32::INFINITY) < key_of(f32::NAN));
+            assert_eq!(key_of(f32::NAN), u64::from(u16::MAX));
+        }
+    }
+
+    /// Complex values compare by the real part first and by the imaginary part second.
+    #[test]
+    fn complex_values_compare_lexicographically() {
+        use num_complex::Complex;
+        let low = Complex::new(1.0f32, 5.0);
+        let high = Complex::new(1.0f32, 6.0);
+        assert_eq!(low.sort_compare(high), Ordering::Less);
+        assert_eq!(high.total_compare(low), Ordering::Greater);
+        assert_eq!(low.total_compare(Complex::new(2.0, 0.0)), Ordering::Less);
+        assert_eq!(low.total_compare(low), Ordering::Equal);
     }
 }

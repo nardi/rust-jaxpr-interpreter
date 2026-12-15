@@ -28,8 +28,12 @@ macro_rules! with_dtypes {
             U16: u16, "uint16", b'u', 2;
             U32: u32, "uint32", b'u', 4;
             U64: u64, "uint64", b'u', 8;
+            F16: half::f16, "float16", b'f', 2;
+            BF16: half::bf16, "bfloat16", b'V', 2;
             F32: f32, "float32", b'f', 4;
             F64: f64, "float64", b'f', 8;
+            C64: num_complex::Complex<f32>, "complex64", b'c', 8;
+            C128: num_complex::Complex<f64>, "complex128", b'c', 16;
         }
     };
 }
@@ -58,6 +62,12 @@ macro_rules! define_dtypes {
                 match self {
                     $(DType::$variant => $kind == b'i' || $kind == b'u',)*
                 }
+            }
+
+            /// Whether the dtype is a half-precision floating-point type (`float16` or
+            /// `bfloat16`).
+            pub fn is_half(self) -> bool {
+                matches!(self, DType::F16 | DType::BF16)
             }
 
             /// Find the dtype for a NumPy kind character and an item size in bytes.
@@ -152,6 +162,32 @@ impl<'a, 'py> FromPyObject<'a, 'py> for DType {
 }
 
 impl DynValue<'_> {
+    /// Create a value in which a half-precision array is widened to `float32`.
+    ///
+    /// The widening is exact. A value of another dtype becomes a view of the same data.
+    pub fn widen_half(&self) -> DynValue<'_> {
+        match self {
+            DynValue::F16(array) => DynValue::F32(array.mapv(half::f16::to_f32).into()),
+            DynValue::BF16(array) => DynValue::F32(array.mapv(half::bf16::to_f32).into()),
+            other => other.view(),
+        }
+    }
+
+    /// Convert a `float32` value to the half-precision dtype `target`, with rounding to the
+    /// nearest value. A value of another dtype stays unchanged, and so does a `float32` value if
+    /// `target` is not half-precision.
+    pub fn narrow_to_half<'b>(self, target: DType) -> DynValue<'b> {
+        match (self, target) {
+            (DynValue::F32(array), DType::F16) => {
+                DynValue::F16(array.mapv(half::f16::from_f32).into())
+            }
+            (DynValue::F32(array), DType::BF16) => {
+                DynValue::BF16(array.mapv(half::bf16::from_f32).into())
+            }
+            (other, _) => other.into_owned(),
+        }
+    }
+
     /// Read the single element of a boolean scalar, such as the predicate of a `while` loop.
     ///
     /// A value of another dtype raises `TypeError`, and a value with more than one element raises
@@ -505,11 +541,23 @@ macro_rules! dispatch_all {
             $crate::dtype::DynValue::U64($array) => {
                 Ok($crate::dtype::DynValue::U64(($body)?.into()))
             }
+            $crate::dtype::DynValue::F16($array) => {
+                Ok($crate::dtype::DynValue::F16(($body)?.into()))
+            }
+            $crate::dtype::DynValue::BF16($array) => {
+                Ok($crate::dtype::DynValue::BF16(($body)?.into()))
+            }
             $crate::dtype::DynValue::F32($array) => {
                 Ok($crate::dtype::DynValue::F32(($body)?.into()))
             }
             $crate::dtype::DynValue::F64($array) => {
                 Ok($crate::dtype::DynValue::F64(($body)?.into()))
+            }
+            $crate::dtype::DynValue::C64($array) => {
+                Ok($crate::dtype::DynValue::C64(($body)?.into()))
+            }
+            $crate::dtype::DynValue::C128($array) => {
+                Ok($crate::dtype::DynValue::C128(($body)?.into()))
             }
         }
     };
@@ -524,7 +572,7 @@ macro_rules! dispatch_all_same_dtype {
     ($values:expr, |$arrays:ident| $body:expr) => {
         $crate::dtype::dispatch_all_same_dtype!(
             @arms $values, $arrays, $body,
-            [Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64]
+            [Bool, I8, I16, I32, I64, U8, U16, U32, U64, F16, BF16, F32, F64, C64, C128]
         )
     };
     (@arms $values:expr, $arrays:ident, $body:expr, [$($variant:ident),+]) => {{
@@ -663,13 +711,13 @@ mod tests {
 
     /// Extracting a `DType` from an unsupported dtype raises a `TypeError` that names the dtype.
     #[test]
-    fn dtype_extract_rejects_float16() {
+    fn dtype_extract_rejects_float128() {
         Python::initialize();
         Python::attach(|py| {
-            let name = "float16".into_pyobject(py).unwrap();
+            let name = "float128".into_pyobject(py).unwrap();
             let error = name.extract::<DType>().unwrap_err();
             assert!(error.is_instance_of::<PyTypeError>(py));
-            assert!(error.to_string().contains("float16"));
+            assert!(error.to_string().contains("float128"));
         });
     }
 

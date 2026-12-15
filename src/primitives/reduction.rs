@@ -84,9 +84,11 @@ impl Reduction {
                 [F32, F64] => |array| reduce_axes_with_lane_fold(
                     array, axes, Zero::zero(), &XlaArithmetic::xla_add, pairwise_sum
                 ),
+                [C64, C128] =>
+                    |array| reduce_axes(array, axes, Zero::zero(), XlaArithmetic::xla_add),
             }),
             ReductionOperation::Prod => dispatch_elementwise_reduction!(name, value, {
-                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] =>
+                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, C64, C128] =>
                     |array| reduce_axes(array, axes, One::one(), XlaArithmetic::xla_mul),
             }),
             // Integer extrema start from the extreme value of the type. Floating point extrema
