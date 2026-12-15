@@ -237,14 +237,24 @@ def test_svd(dtype, shape, full_matrices):
 
 
 def test_decompositions_reject_unsupported_parameters():
-    """Parameters that oxijax does not support raise a `NotImplementedError`."""
+    """Parameters that oxijax and XLA do not support raise a `NotImplementedError`."""
     matrix = _positive_definite((4, 4), np.float64, 15)
     with pytest.raises(NotImplementedError, match="subset_by_index"):
         ojx.jit(lambda x: linalg.eigh(x, subset_by_index=(0, 2)))(matrix)
     with pytest.raises(NotImplementedError, match="subset_by_index"):
         ojx.jit(lambda x: linalg.svd(x, full_matrices=False, subset_by_index=(0, 2)))(matrix)
-    with pytest.raises(NotImplementedError, match="pivoting"):
-        ojx.jit(lambda x: linalg.qr(x, pivoting=True))(matrix)
+
+
+def test_pivoted_qr_runs_with_xla():
+    """A pivoted QR decomposition has no native implementation and runs with XLA."""
+    pytest.importorskip("cyxla")
+    matrix = _positive_definite((4, 4), np.float64, 15)
+
+    def function(x):
+        return linalg.qr(x, pivoting=True)
+
+    for actual, expected in zip(ojx.jit(function)(matrix), jax.jit(function)(matrix), strict=True):
+        np.testing.assert_allclose(actual, expected, atol=1e-10)
 
 
 @pytest.mark.parametrize("platforms", ["cpu", "default", "other"])

@@ -24,7 +24,7 @@ use crate::dtype::{
     dispatch_elementwise_unary_with_fallback, unsupported_dtype_error,
 };
 use crate::parse::parse_parameter;
-use crate::simd::math::VectorizableFloat;
+use crate::simd::VectorizableFloat;
 
 /// An elementwise primitive with one operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -673,6 +673,8 @@ fn evaluate_digamma_asymptotic(element: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    //! Tests for the elementwise primitives with one operand.
+
     use super::*;
     use crate::dtype::assert_value_eq;
     use ndarray::array;

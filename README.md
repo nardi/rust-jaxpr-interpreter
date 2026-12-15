@@ -34,6 +34,14 @@ For `ojx.filter_jit`, also install Equinox, for example with the `equinox` extra
 pip install "oxijax[equinox] @ git+https://github.com/nardi/rust-jaxpr-interpreter"
 ```
 
+To run primitives that oxijax does not implement, also install `cyxla` and its CPU
+plugin. The `cyxla` package declares `jax>=0.10`, so install it without its
+dependencies:
+
+```bash
+pip install --no-deps cyxla cyxla-pjrt-cpu
+```
+
 oxijax needs JAX 0.9 and Python 3.11 or later.
 
 ## Usage
@@ -164,10 +172,13 @@ arrays.
   `preferred_element_type` parameter. The floating point products use
   [faer](https://github.com/sarah-quinones/faer-rs).
 - Linear algebra primitives for `float32` and `float64`: `cholesky`, `triangular_solve`,
-  `lu`, `lu_pivots_to_permutation`, `qr`, `householder_product`, `eigh` and `svd`. They
-  treat the last two dimensions as a matrix and the other dimensions as batch
-  dimensions. The `eigh` and `svd` primitives do not support the parameters
-  `subset_by_index` and `algorithm`. The `qr` primitive does not support pivoting.
+  `lu`, `lu_pivots_to_permutation`, `qr`, `householder_product`, `eigh`, `svd`, `eig`,
+  `schur`, `hessenberg`, `tridiagonal` and `tridiagonal_solve`. They treat the last two
+  dimensions as a matrix and the other dimensions as batch dimensions. The `eigh` and
+  `svd` primitives do not support the parameters `subset_by_index` and `algorithm`. The
+  `qr` primitive does not support pivoting. The `schur` primitive does not support the
+  parameters `sort_eig_vals` and `select_callable`, and the `eig` primitive does not
+  support the parameter `implementation`. The `eig` primitive returns complex dtypes.
 - The `custom_linear_solve` primitive, which evaluates only its solver, and the
   `platform_index` primitive, which selects the branch for the CPU.
 - Higher-order primitives that evaluate another Jaxpr: `jit`, `closed_call`, `remat2`,
@@ -177,10 +188,29 @@ arrays.
   `debug_print`. The callback receives NumPy arrays. A `pure_callback` or
   `io_callback` that returns another shape or dtype than the one the equation declares
   raises a `ValueError`.
-- Equinox and Lineax primitives that oxijax replaces with ordinary JAX operations when
-  it parses a Jaxpr: `linear_solve`, `vprim`, `unvmap_any`, `unvmap_all`, `unvmap_max`,
-  `maybe_set`, `select_if_vmap`, `announce_jaxpr` and `noinline`. The tests check these
-  primitives with `jax.vmap`, `jax.grad` and `jax.jvp` inside and outside of `ojx.jit`.
+- Primitives without a native implementation, such as the primitives of Equinox, Lineax
+  and `klujax`. When it parses a Jaxpr, oxijax traces the `impl` rule of each such primitive
+  and evaluates the resulting Jaxpr instead. A primitive whose `impl` rule does not trace
+  to JAX operations, for example because it reads concrete values, runs with the XLA
+  fallback, or else raises `NotImplementedError`. The tests check the primitives of Equinox and Lineax (`linear_solve`,
+  `vprim`, `unvmap_any`, `unvmap_all`, `unvmap_max`, `maybe_set`, `select_if_vmap`,
+  `announce_jaxpr` and `noinline`) with `jax.vmap`, `jax.grad` and `jax.jvp` inside and
+  outside of `ojx.jit`.
+- The `ffi_call` primitive, which `jax.ffi.ffi_call` creates. oxijax calls the native
+  handler that a library registered with `jax.ffi.register_ffi_target`, without XLA. The
+  handler receives each array in the layout that the equation requests. An input that
+  has this layout and an address aligned to 16 bytes is not copied. Each result is
+  allocated with its layout, so it needs no copy. An input that is aliased to an output
+  is always copied into the buffer of the output, because oxijax never changes an array
+  of the caller. A primitive of another library is evaluated through `ffi_call` when its
+  `impl` rule calls `jax.ffi.ffi_call`. The tests call the LAPACK handlers in `jaxlib`.
+- The XLA fallback. A primitive without a native implementation, and without an `impl`
+  rule that traces to supported primitives, runs as an XLA program if `cyxla` is
+  installed. oxijax lowers the equation to StableHLO with `cyxla.lower`, compiles it
+  when the equation is parsed and runs it from native code without the GIL. `cyxla`
+  stores the compiled programs in `~/.cache/cyxla`, so a later process does not compile
+  the same equation again. The tests check `bcoo_sort_indices`, `bcoo_transpose`, a QR
+  decomposition with pivoting and a Schur decomposition with `select_callable`.
 - Random numbers with the Threefry-2x32 generator, for typed keys from `jax.random.key`
   and legacy keys from `jax.random.PRNGKey`. The primitives are `random_seed`,
   `random_split`, `random_fold_in`, `random_bits`, `random_wrap`, `random_unwrap`,
@@ -258,10 +288,34 @@ arrays.
   results. The products `Q R`, `U S V^T` and `V diag(w) V^T` are equal up to rounding
   errors. The `cholesky` primitive returns NaN for a matrix that is not positive
   definite, like XLA does.
+- The `eig` primitive computes the right eigenvectors with faer and the left
+  eigenvectors by inverting the matrix of right eigenvectors. The `schur` primitive uses
+  the double-shift QR algorithm. For both primitives, the order of the eigenvalues and
+  the signs of the eigenvectors can differ from LAPACK. The `eig` and `schur` primitives
+  return NaN for a matrix that contains a non-finite element or for which the iteration
+  does not converge. The `hessenberg`, `tridiagonal` and `tridiagonal_solve` results
+  equal the JAX results up to rounding errors.
 - A cached call of an Optimistix `Newton` solver takes more than 20 times as long as a
   cached call of `jax.jit`, because the interpreter evaluates each equation of the
   solver loop. The first call is about three times faster than the first call of
   `jax.jit`, because oxijax does not compile.
+- The `ffi_call` primitive supports the CPU platform and the custom call API version 4,
+  which is the typed FFI. Another version raises `NotImplementedError`. oxijax calls
+  only the `execute` stage of a handler. The functions of the C API for the state, the
+  execution context, the stream, the futures and the registration of handlers return
+  an error with the code `UNIMPLEMENTED`, so a handler that calls them raises
+  `RuntimeError`. A handler is native code and can corrupt the memory of the process if
+  it writes outside of its buffers.
+- The XLA fallback needs `cyxla` and `cyxla-pjrt-cpu`. It supports the CPU, the dtypes
+  of `cyxla` and at most 8 inputs and 8 outputs for each equation. A program is compiled
+  for the shapes of the equation, so the first run of a new equation takes as long as an
+  XLA compilation. Each run copies the inputs into buffers of the plugin and the outputs
+  back. A primitive whose XLA lowering calls Python, such as `spsolve` in
+  `jax.experimental.sparse.linalg`, is not supported. The fallback reads the address of
+  the compiled program from the memory of the `cyxla` `Executable` object, which is
+  checked against the `cyxla` ABI version 5. Another version raises
+  `NotImplementedError`. A failed fallback adds a note to the `NotImplementedError` for
+  the primitive.
 - Programs that use other primitives do not run.
 
 ### Next steps

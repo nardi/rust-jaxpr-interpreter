@@ -10,6 +10,7 @@ mod arithmetic;
 mod binary;
 mod callback;
 mod clamp;
+mod condensed;
 mod construction;
 mod control_flow;
 mod conversion;
@@ -17,12 +18,14 @@ mod convolution;
 mod cumulative;
 mod custom_reduction;
 mod dot_general;
+mod ffi_call;
 mod fft;
 mod higher_order;
 mod identity;
 mod indexing;
 mod lu;
 mod matrix;
+mod nonsymmetric;
 mod orthogonal;
 mod precision;
 mod random;
@@ -37,6 +40,7 @@ mod spectral;
 mod triangular;
 mod unary;
 mod window;
+mod xla_call;
 
 use pyo3::{
     exceptions::{PyNotImplementedError, PyValueError},
@@ -50,6 +54,7 @@ pub use arg_reduction::ArgReduction;
 pub use binary::BinaryOperation;
 pub use callback::Callback;
 pub use clamp::Clamp;
+pub use condensed::{Hessenberg, Tridiagonal, TridiagonalSolve};
 pub use construction::{Concatenate, Iota, Pad};
 pub use control_flow::{Cond, Scan, While};
 pub use conversion::{BitcastConvertType, ConvertElementType};
@@ -57,11 +62,13 @@ pub use convolution::Convolution;
 pub use cumulative::Cumulative;
 pub use custom_reduction::{CustomReduction, CustomWindowReduction};
 pub use dot_general::DotGeneral;
+pub use ffi_call::FfiCall;
 pub use fft::Fft;
 pub use higher_order::{Call, CustomLinearSolve, PlatformIndex};
 pub use identity::Identity;
 pub use indexing::{Gather, Scatter};
 pub use lu::{Lu, LuPivotsToPermutation};
+pub use nonsymmetric::{Eig, Schur};
 pub use orthogonal::{HouseholderProduct, Qr};
 pub use precision::ReducePrecision;
 pub use random::{Iota2x32Shape, Threefry2x32};
@@ -76,6 +83,7 @@ pub use spectral::{Eigh, Svd};
 pub use triangular::{Cholesky, TriangularSolve};
 pub use unary::UnaryOperation;
 pub use window::{ReduceWindow, SelectAndGatherAdd, SelectAndScatterAdd};
+pub use xla_call::XlaCall;
 
 /// A primitive with its parameters.
 #[derive(Debug)]
@@ -101,6 +109,11 @@ pub enum Primitive {
     HouseholderProduct(HouseholderProduct),
     Eigh(Eigh),
     Svd(Svd),
+    Eig(Eig),
+    Schur(Schur),
+    Hessenberg(Hessenberg),
+    Tridiagonal(Tridiagonal),
+    TridiagonalSolve(TridiagonalSolve),
     LuPivotsToPermutation(LuPivotsToPermutation),
     TriangularSolve(TriangularSolve),
     Gather(Gather),
@@ -129,6 +142,8 @@ pub enum Primitive {
     Cond(Cond),
     Scan(Scan),
     Callback(Callback),
+    FfiCall(FfiCall),
+    XlaCall(XlaCall),
     Call(Call),
     CustomLinearSolve(CustomLinearSolve),
     PlatformIndex(PlatformIndex),
@@ -181,6 +196,11 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         "householder_product" => Ok(Primitive::HouseholderProduct(HouseholderProduct)),
         "eigh" => Eigh::parse(parameters).map(Primitive::Eigh),
         "svd" => Svd::parse(parameters).map(Primitive::Svd),
+        "eig" => Eig::parse(parameters).map(Primitive::Eig),
+        "schur" => Schur::parse(parameters).map(Primitive::Schur),
+        "hessenberg" => Ok(Primitive::Hessenberg(Hessenberg)),
+        "tridiagonal" => Tridiagonal::parse(parameters).map(Primitive::Tridiagonal),
+        "tridiagonal_solve" => Ok(Primitive::TridiagonalSolve(TridiagonalSolve)),
         "lu" => Ok(Primitive::Lu(Lu)),
         "lu_pivots_to_permutation" => {
             LuPivotsToPermutation::parse(parameters).map(Primitive::LuPivotsToPermutation)
@@ -259,6 +279,7 @@ impl Primitive {
             | Primitive::SelectAndGatherAdd(_)
             | Primitive::Fft(_)
             | Primitive::Cholesky(_)
+            | Primitive::TridiagonalSolve(_)
             | Primitive::HouseholderProduct(_)
             | Primitive::LuPivotsToPermutation(_)
             | Primitive::TriangularSolve(_)
@@ -286,13 +307,18 @@ impl Primitive {
             Primitive::CustomWindowReduction(reduction) => reduction.output_count(),
             Primitive::TopK(_) => 2,
             Primitive::Lu(_) => 3,
-            Primitive::Qr(_) | Primitive::Eigh(_) => 2,
+            Primitive::Qr(_) | Primitive::Eigh(_) | Primitive::Hessenberg(_) => 2,
+            Primitive::Tridiagonal(_) => 4,
+            Primitive::Eig(eig) => eig.output_count(),
+            Primitive::Schur(schur) => schur.output_count(),
             Primitive::Svd(svd) => svd.output_count(),
             Primitive::Identity(_) => input_count,
             Primitive::While(while_loop) => while_loop.output_count(input_count),
             Primitive::Cond(cond) => cond.output_count(),
             Primitive::Scan(scan) => scan.output_count(),
             Primitive::Callback(callback) => callback.output_count(),
+            Primitive::FfiCall(call) => call.output_count(),
+            Primitive::XlaCall(call) => call.output_count(),
             Primitive::Call(call) => call.output_count(),
             Primitive::CustomLinearSolve(solve) => solve.output_count(),
             Primitive::PlatformIndex(_) => 1,
@@ -400,6 +426,16 @@ impl Primitive {
             Primitive::Qr(qr) => qr.evaluate(single_input(inputs)?),
             Primitive::Eigh(eigh) => eigh.evaluate(single_input(inputs)?),
             Primitive::Svd(svd) => svd.evaluate(single_input(inputs)?),
+            Primitive::Eig(eig) => eig.evaluate(single_input(inputs)?),
+            Primitive::Schur(schur) => schur.evaluate(single_input(inputs)?),
+            Primitive::Hessenberg(hessenberg) => hessenberg.evaluate(single_input(inputs)?),
+            Primitive::Tridiagonal(tridiagonal) => tridiagonal.evaluate(single_input(inputs)?),
+            Primitive::TridiagonalSolve(solve) => {
+                let [lower, diagonal, upper, right_hand_side] = inputs else {
+                    return Err(input_count_error(4, inputs.len()));
+                };
+                solve.evaluate(lower, diagonal, upper, right_hand_side)
+            }
             Primitive::HouseholderProduct(product) => {
                 let [reflections, factors] = inputs else {
                     return Err(input_count_error(2, inputs.len()));
@@ -472,6 +508,8 @@ impl Primitive {
             Primitive::Cond(cond) => cond.evaluate(inputs),
             Primitive::Scan(scan) => scan.evaluate(inputs),
             Primitive::Callback(callback) => callback.evaluate(inputs),
+            Primitive::FfiCall(call) => call.evaluate(inputs),
+            Primitive::XlaCall(call) => call.evaluate(inputs),
             Primitive::Call(call) => call.evaluate(inputs),
             Primitive::CustomLinearSolve(solve) => solve.evaluate(inputs),
             Primitive::PlatformIndex(platform) => Ok(vec![platform.evaluate()]),
@@ -483,7 +521,7 @@ impl Primitive {
 }
 
 /// Copy a view into a new array with the standard (row-major) layout.
-fn copy_to_standard_layout<T>(view: ndarray::ArrayViewD<'_, T>) -> ndarray::ArrayD<T>
+pub(super) fn copy_to_standard_layout<T>(view: ndarray::ArrayViewD<'_, T>) -> ndarray::ArrayD<T>
 where
     T: Clone,
 {
@@ -497,7 +535,7 @@ where
 }
 
 /// Create the `ValueError` for a parameter or an operand that is not valid for a primitive.
-fn invalid_parameter(primitive: &str, message: String) -> PyErr {
+pub(super) fn invalid_parameter(primitive: &str, message: String) -> PyErr {
     PyValueError::new_err(format!(
         "The primitive `{primitive}` received invalid input. {message}"
     ))
@@ -512,7 +550,7 @@ fn single_input<'v, 'a>(inputs: &'v [DynValue<'a>]) -> PyResult<&'v DynValue<'a>
 }
 
 /// Create the error for an equation with the wrong number of inputs.
-fn input_count_error(expected_count: usize, actual_count: usize) -> PyErr {
+pub(super) fn input_count_error(expected_count: usize, actual_count: usize) -> PyErr {
     PyValueError::new_err(format!(
         "The primitive expects {expected_count} inputs, but the equation has {actual_count}."
     ))
@@ -520,6 +558,8 @@ fn input_count_error(expected_count: usize, actual_count: usize) -> PyErr {
 
 #[cfg(test)]
 mod tests {
+    //! Tests for the parsing of primitives and the helpers that the primitives share.
+
     use super::*;
     use crate::dtype::DType;
     use crate::dtype::assert_value_eq;
@@ -543,6 +583,7 @@ mod tests {
                 right_batch: Box::new([]),
                 preferred_element_type: None,
             }),
+            Primitive::TridiagonalSolve(TridiagonalSolve),
         ];
         let value = DynValue::F64(array![[1.0f64]].into_dyn().into());
         for primitive in primitives {
@@ -838,5 +879,48 @@ mod tests {
         let outputs = primitive.evaluate(std::slice::from_ref(&input)).unwrap();
         assert_value_eq!(outputs[0], I32, array![3].into_dyn());
         assert!(primitive.evaluate(&[input.view(), input.view()]).is_err());
+    }
+
+    /// The `invalid_parameter` function creates a `ValueError` that names the primitive.
+    #[test]
+    fn invalid_parameter_names_the_primitive() {
+        Python::initialize();
+        Python::attach(|py| {
+            let error = invalid_parameter("slice", "The bounds do not fit.".to_string());
+            assert!(error.is_instance_of::<PyValueError>(py));
+            assert_eq!(
+                error.to_string(),
+                "ValueError: The primitive `slice` received invalid input. The bounds do not fit."
+            );
+        });
+    }
+
+    /// The `input_count_error` function creates a `ValueError` that contains both counts.
+    #[test]
+    fn input_count_error_contains_both_counts() {
+        Python::initialize();
+        Python::attach(|py| {
+            let error = input_count_error(2, 3);
+            assert!(error.is_instance_of::<PyValueError>(py));
+            assert!(error.to_string().contains("expects 2 inputs"));
+            assert!(error.to_string().contains("equation has 3"));
+        });
+    }
+
+    /// The `copy_to_standard_layout` function copies a transposed view to the row-major layout.
+    #[test]
+    fn copy_to_standard_layout_copies_a_transposed_view() {
+        let array = array![[1, 2, 3], [4, 5, 6]].into_dyn();
+        let copy = copy_to_standard_layout(array.t());
+        assert!(copy.is_standard_layout());
+        assert_eq!(copy.iter().copied().collect::<Vec<_>>(), [1, 4, 2, 5, 3, 6]);
+    }
+
+    /// The `copy_to_standard_layout` function copies a reversed view of an empty array.
+    #[test]
+    fn copy_to_standard_layout_copies_an_empty_view() {
+        let array = ndarray::ArrayD::<f32>::zeros(ndarray::IxDyn(&[0, 3]));
+        let copy = copy_to_standard_layout(array.t());
+        assert_eq!(copy.shape(), [3, 0]);
     }
 }
