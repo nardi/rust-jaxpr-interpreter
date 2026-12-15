@@ -181,6 +181,18 @@ arrays.
   it parses a Jaxpr: `linear_solve`, `vprim`, `unvmap_any`, `unvmap_all`, `unvmap_max`,
   `maybe_set`, `select_if_vmap`, `announce_jaxpr` and `noinline`. The tests check these
   primitives with `jax.vmap`, `jax.grad` and `jax.jvp` inside and outside of `ojx.jit`.
+- Random numbers with the Threefry-2x32 generator, for typed keys from `jax.random.key`
+  and legacy keys from `jax.random.PRNGKey`. The primitives are `random_seed`,
+  `random_split`, `random_fold_in`, `random_bits`, `random_wrap`, `random_unwrap`,
+  `random_clone`, `threefry2x32` and `iota_2x32_shape`. The bits and the keys are
+  identical to the results from JAX for both settings of `jax_threefry_partitionable`.
+  The draws that use `erf_inv`, such as `jax.random.normal`, can differ from JAX by a
+  relative error of about 1e-6. A key array can be sliced, reshaped, transposed,
+  broadcast, concatenated and selected. It can be a carry or an operand of `scan`,
+  `while` and `cond`. A function returns a key array as a JAX key array and not as a
+  NumPy array. A key with another implementation, such as `rbg`, raises
+  `NotImplementedError`. The primitives `gather`, `eq`, `ne`, `pad` and `sort` also
+  raise `NotImplementedError` for a key array.
 - Libraries that run: the Optimistix solvers `Newton`, `BFGS` and
   `LevenbergMarquardt`, and the Diffrax solver `Tsit5` with a constant or an adaptive
   step size.

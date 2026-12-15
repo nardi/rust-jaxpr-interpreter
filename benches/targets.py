@@ -188,6 +188,25 @@ def measure_indexing() -> tuple[float, float]:
     )
 
 
+def measure_random_numbers() -> tuple[float, float]:
+    """Time a draw of 10^6 uniform values, 10^5 normal values and a split of 1000 keys."""
+    key = jax.random.key(0)
+
+    def draw_with_jax(key: jax.Array) -> tuple[jax.Array, ...]:
+        return (
+            jax.random.uniform(key, (1_000_000,)),
+            jax.random.normal(key, (100_000,)),
+            jax.random.split(key, 1000),
+        )
+
+    oxijax_function = ojx.jit(draw_with_jax)
+    jax_function = jax.jit(draw_with_jax)
+    return (
+        measure_median(lambda: oxijax_function(key), 3),
+        measure_median(lambda: jax.block_until_ready(jax_function(key)), 3),
+    )
+
+
 def measure_matrix_product() -> tuple[float, float]:
     """Time the product of two 512 by 512 `float64` matrices."""
     rng = np.random.default_rng(0)
@@ -366,6 +385,11 @@ TARGETS = (
         "Decompositions of 256 by 256 `float64` matrices, compared with `jax.jit`",
         1.5,
         measure_decompositions,
+    ),
+    Target(
+        "Uniform and normal draws of 1.1 * 10^6 values and a key split, compared with `jax.jit`",
+        3.5,
+        measure_random_numbers,
     ),
     Target("First call of 60 equations, compared with `jax.jit`", 0.2, measure_first_call),
     Target(
