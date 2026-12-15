@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use numpy::{PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn};
 use pyo3::{
-    exceptions::{PyTypeError, PyValueError},
+    exceptions::{PyNotImplementedError, PyTypeError, PyValueError},
     prelude::*,
     types::PyDict,
 };
@@ -167,23 +167,6 @@ pub fn parse_jaxpr(object: &Bound<'_, PyAny>) -> PyResult<Jaxpr> {
     })
 }
 
-/// The names of the primitives that the parser replaces with a call of the Jaxpr that
-/// `oxijax._lowering.lower_equation` returns.
-///
-/// These primitives come from Equinox and Lineax. They have no primitive-specific code in the
-/// interpreter, because their `impl` rule traces ordinary JAX operations.
-const LOWERED_PRIMITIVES: [&str; 9] = [
-    "linear_solve",
-    "vprim",
-    "unvmap_any",
-    "unvmap_max",
-    "unvmap_all",
-    "maybe_set",
-    "select_if_vmap",
-    "announce_jaxpr",
-    "noinline",
-];
-
 /// The names of the primitives that need a different Jaxpr when an operand or a result is a key
 /// array, because their parameters describe the key array and not its words.
 ///
@@ -206,6 +189,29 @@ const KEY_LOWERED_PRIMITIVES: [&str; 16] = [
     "pad",
     "sort",
 ];
+
+/// Return a call of the Jaxpr that `oxijax._lowering.lower_equation` creates for an equation whose
+/// primitive has no native implementation.
+///
+/// The Jaxpr applies the `impl` rule of the primitive. If the lowering fails, the function
+/// returns `error`, which reports the unsupported primitive, and the exception of the lowering is
+/// its cause.
+fn lower_unsupported_equation(equation: &Bound<'_, PyAny>, error: PyErr) -> PyResult<Primitive> {
+    let py = equation.py();
+    let lowered = py
+        .import("oxijax._lowering")
+        .and_then(|module| module.getattr("lower_equation"))
+        .and_then(|function| function.call1((equation,)));
+    match lowered {
+        Ok(lowered) => Ok(Primitive::Call(Call {
+            callee: parse_closed_jaxpr(&lowered)?,
+        })),
+        Err(cause) => {
+            error.set_cause(py, Some(cause));
+            Err(error)
+        }
+    }
+}
 
 /// Return whether an equation has an operand or a result with the dtype of typed keys.
 fn involves_keys(equation: &Bound<'_, PyAny>) -> PyResult<bool> {
@@ -287,16 +293,7 @@ impl VariableNumbering {
     fn parse_equation(&mut self, equation: &Bound<'_, PyAny>) -> PyResult<Equation> {
         let primitive_name: String = equation.getattr("primitive")?.getattr("name")?.extract()?;
         let parameters = equation.getattr("params")?.cast_into::<PyDict>()?;
-        let primitive = if LOWERED_PRIMITIVES.contains(&primitive_name.as_str()) {
-            let lowered = equation
-                .py()
-                .import("oxijax._lowering")?
-                .getattr("lower_equation")?
-                .call1((equation,))?;
-            Primitive::Call(Call {
-                callee: parse_closed_jaxpr(&lowered)?,
-            })
-        } else if KEY_LOWERED_PRIMITIVES.contains(&primitive_name.as_str())
+        let primitive = if KEY_LOWERED_PRIMITIVES.contains(&primitive_name.as_str())
             && involves_keys(equation)?
         {
             let lowered = equation
@@ -312,7 +309,12 @@ impl VariableNumbering {
             let callback = Callback::parse(&primitive_name, &primitive_object, &parameters)?;
             match callback {
                 Some(callback) => Primitive::Callback(callback),
-                None => parse_primitive(&primitive_name, &parameters)?,
+                None => match parse_primitive(&primitive_name, &parameters) {
+                    Err(error) if error.is_instance_of::<PyNotImplementedError>(equation.py()) => {
+                        lower_unsupported_equation(equation, error)?
+                    }
+                    parsed => parsed?,
+                },
             }
         };
         let inputs = self.parse_atoms(&equation.getattr("invars")?)?;
