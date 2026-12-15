@@ -6,6 +6,8 @@
 //! implementation in the standard library or `libm`, so this module contains their approximations.
 
 use ndarray::{CowArray, IxDyn};
+
+use super::special::{bessel_i0e, bessel_i1e, through_double};
 use num_complex::Complex;
 use num_traits::{AsPrimitive, Float, FloatConst};
 use pyo3::{
@@ -27,7 +29,9 @@ use crate::simd::math::VectorizableFloat;
 /// An elementwise primitive with one operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaryOperation {
-    IntegerPow { exponent: i32 },
+    IntegerPow {
+        exponent: i32,
+    },
     Sin,
     Tanh,
     Sinh,
@@ -62,7 +66,9 @@ pub enum UnaryOperation {
     Sign,
     Floor,
     Ceil,
-    Round { rounding_method: RoundingMethod },
+    Round {
+        rounding_method: RoundingMethod,
+    },
     // The bit operations on the integer representation of each element.
     PopulationCount,
     Clz,
@@ -72,6 +78,10 @@ pub enum UnaryOperation {
     ErfInv,
     Lgamma,
     Digamma,
+    /// The `bessel_i0e` primitive, the exponentially scaled modified Bessel function of order zero.
+    BesselI0e,
+    /// The `bessel_i1e` primitive, the exponentially scaled modified Bessel function of order one.
+    BesselI1e,
     // The parts of a complex number and its conjugate.
     Real,
     Imag,
@@ -134,6 +144,8 @@ impl UnaryOperation {
             "erf_inv" => UnaryOperation::ErfInv,
             "lgamma" => UnaryOperation::Lgamma,
             "digamma" => UnaryOperation::Digamma,
+            "bessel_i0e" => UnaryOperation::BesselI0e,
+            "bessel_i1e" => UnaryOperation::BesselI1e,
             "real" => UnaryOperation::Real,
             "imag" => UnaryOperation::Imag,
             "conj" => UnaryOperation::Conj,
@@ -184,6 +196,8 @@ impl UnaryOperation {
             UnaryOperation::ErfInv => "erf_inv",
             UnaryOperation::Lgamma => "lgamma",
             UnaryOperation::Digamma => "digamma",
+            UnaryOperation::BesselI0e => "bessel_i0e",
+            UnaryOperation::BesselI1e => "bessel_i1e",
             UnaryOperation::Real => "real",
             UnaryOperation::Imag => "imag",
             UnaryOperation::Conj => "conj",
@@ -379,6 +393,13 @@ impl UnaryOperation {
                 [F32] => |element| evaluate_digamma(f64::from(element)) as f32,
                 [F64] => |element| evaluate_digamma(element),
             }),
+            // The Bessel functions compute in double precision and round the result.
+            UnaryOperation::BesselI0e => dispatch_elementwise_unary!(name, value, {
+                [F32, F64] => |element| through_double(bessel_i0e, element),
+            }),
+            UnaryOperation::BesselI1e => dispatch_elementwise_unary!(name, value, {
+                [F32, F64] => |element| through_double(bessel_i1e, element),
+            }),
             // The parts of a real value do not exist. The complex operands returned above.
             UnaryOperation::Real | UnaryOperation::Imag | UnaryOperation::Conj => {
                 Err(unsupported_dtype_error(name, value))
@@ -566,7 +587,7 @@ where
 /// The result is infinite for an element of +1 or -1, and NaN for an element outside [-1, 1].
 /// The Giles approximation alone is used for the single precision dtype, so the result carries
 /// about 1e-7 relative error.
-fn evaluate_erf_inv<T>(element: T) -> T
+pub(super) fn evaluate_erf_inv<T>(element: T) -> T
 where
     T: Float + 'static,
     f64: AsPrimitive<T>,
@@ -586,7 +607,7 @@ where
 /// `ln(erfc(x)) = ln(1 - magnitude)`, because `erf` rounds to 1 in the tail and the logarithm
 /// keeps the Newton steps close to linear. The non-finite estimates for the boundary values and
 /// for NaN are returned unchanged.
-fn refine_erf_inv(element: f64, estimate: f64) -> f64 {
+pub(super) fn refine_erf_inv(element: f64, estimate: f64) -> f64 {
     if !estimate.is_finite() {
         return estimate;
     }
@@ -610,7 +631,7 @@ fn refine_erf_inv(element: f64, estimate: f64) -> f64 {
 ///
 /// The nonpositive integers and NaN give NaN. Negative inputs use the reflection formula, and
 /// positive inputs shift to at least 10 with the recurrence before the asymptotic series.
-fn evaluate_digamma(element: f64) -> f64 {
+pub(super) fn evaluate_digamma(element: f64) -> f64 {
     if element <= 0.0 && element == element.floor() {
         return f64::NAN;
     }
