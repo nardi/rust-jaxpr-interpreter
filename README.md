@@ -1,35 +1,153 @@
-# `rust-jaxpr-interpreter`
+# oxijax
 
-`rust-jaxpr-interpreter` is a package that provides an alternative implementation of JAX's [`jax.core.eval_jaxpr`](https://github.com/jax-ml/jax/blob/8304fec218864ee24e5beae80cc5d095b5efad0a/jax/_src/core.py#L721), which evaluates an arbitrary [Jaxpr](https://docs.jax.dev/en/latest/jaxpr.html) by translating to operations from the Rust [`ndarray`](https://docs.rs/ndarray/latest/ndarray/) crate. The goal is to be able to evaluate any arbitrary Jaxpr without custom primitives produced by `jax.make_jaxpr`.
+oxijax evaluates JAX functions with a [Jaxpr](https://docs.jax.dev/en/latest/jaxpr.html)
+interpreter written in Rust. It is an alternative implementation of
+[`jax.core.eval_jaxpr`](https://github.com/jax-ml/jax/blob/8304fec218864ee24e5beae80cc5d095b5efad0a/jax/_src/core.py#L721),
+which translates each equation to operations from the Rust
+[`ndarray`](https://docs.rs/ndarray/latest/ndarray/) crate. `ojx.jit` and
+`ojx.filter_jit` replace `jax.jit` and `equinox.filter_jit`. The goal is to evaluate
+each Jaxpr that `jax.make_jaxpr` creates, if it contains no custom primitives.
 
-I have mostly been developing this as a learning exercise on Rust and Rust/Python interfacing. Right now, it is not usable as only a few primitives have been implemented. When developed further, it could be useful to have a straightforward way to execute a JAX function on CPU (without the limitations and intransparency of XLA compilation) that is more performant than just executing op-by-op from Python. If you want to mostly make use of the tracing transformations provided by JAX, such as autodiff, but the overhead of compilation is not worth it, this mode of execution could be useful.
+oxijax runs a JAX function on the CPU without XLA compilation, which has limits and is
+not transparent. On small arrays, oxijax is faster than the op-by-op evaluation in JAX.
+On large arrays, an operation such as `sin` or `exp` takes more time than in NumPy,
+because NumPy uses SIMD instructions for these functions. oxijax can be useful if you
+need the transformations in JAX, such as automatic differentiation, but the time for
+compilation is too high for your use.
 
-In the future, it would also be interesting to explore execution of [shape-polymorphic traces](https://docs.jax.dev/en/latest/export/shape_poly.html) (which JAX cannot do without recompilation for each concrete shape), or execution based on sparse arrays (without having to modify the traced code).
+The project started as an exercise in Rust and in the interface between Rust and Python.
+oxijax supports only a part of the JAX primitives, so most programs do not run yet. The
+[roadmap](#roadmap) lists the primitives that are supported.
 
-## Currently implemented
+## Installation
 
-- The basic Jaxpr data model and parsing from Python data structures via PyO3.
-- A basic interpreter in the vein of `jax.core.eval_jaxpr`.
-- Native support for arrays with dtypes `bool`, `int32`, `int64`, `float32` and `float64`. Dtypes are checked strictly: passing an argument whose dtype differs from the corresponding input annotation of the Jaxpr raises a `TypeError` instead of casting.
-- Unary elementwise primitives: `integer_pow`, `sin`, `tanh`, `sinh`, `exp`, `log`, `sqrt`, `abs`, `neg`, `copy`, `not` and `is_finite`.
-- Binary elementwise primitives: `add`, `sub`, `mul`, `div`, `max`, `lt`, `eq`, `and` and `or`, with numpy-style broadcasting.
-- The `convert_element_type` cast between any pair of supported dtypes.
+oxijax is not published on PyPI. To install it from source, you need a Rust toolchain.
+Then install it with pip:
+
+```bash
+pip install "oxijax @ git+https://github.com/nardi/rust-jaxpr-interpreter"
+```
+
+For `ojx.filter_jit`, also install Equinox, for example with the `equinox` extra:
+
+```bash
+pip install "oxijax[equinox] @ git+https://github.com/nardi/rust-jaxpr-interpreter"
+```
+
+oxijax needs JAX 0.9 and Python 3.11 or later.
+
+## Usage
+
+`ojx.jit` takes the same arguments as `jax.jit`:
+
+```python
+import jax
+import jax.numpy as jnp
+import numpy as np
+import oxijax as ojx
+
+
+@ojx.jit
+def scaled_sine(x, factor):
+    return jnp.sin(x) * factor
+
+
+y = scaled_sine(np.linspace(0.0, 1.0, 5, dtype=np.float32), 2.0)
+```
+
+At the first call for each combination of dtypes, shapes and static arguments, JAX
+traces the function. The Rust interpreter evaluates the trace at each call. The outputs
+are NumPy arrays, not JAX arrays. Static arguments are declared as for `jax.jit`:
+
+```python
+def power(x, n):
+    return x**n
+
+
+cube = ojx.jit(power, static_argnames="n")
+cube(np.arange(3.0), n=3)
+```
+
+Some arguments of `jax.jit` have no effect in oxijax, for example `donate_argnums` and
+`in_shardings`. oxijax shows a warning for these arguments and ignores them. Inside a
+JAX transformation such as `jax.grad`, a call goes to `jax.jit`, so the transformation
+works as usual:
+
+```python
+jax.grad(lambda x: scaled_sine(x, 2.0).sum())(jnp.arange(3.0))
+```
+
+`ojx.filter_jit` takes the same arguments as `equinox.filter_jit`. Arrays are traced,
+and all other arguments are static:
+
+```python
+import equinox as eqx
+
+
+class Scale(eqx.Module):
+    weight: jax.Array
+
+    def __call__(self, x):
+        return self.weight * x
+
+
+model = ojx.filter_jit(Scale(np.ones(3, dtype=np.float32)))
+model(np.arange(3.0, dtype=np.float32))
+```
+
+`ojx.eval_jaxpr` evaluates a single Jaxpr, with the same arguments as
+`jax.core.eval_jaxpr`:
+
+```python
+x = np.ones(3, dtype=np.float32)
+closed_jaxpr = jax.make_jaxpr(lambda x: jnp.tanh(x) + 1.0)(x)
+ojx.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, x)
+```
+
+`ojx.eval_jaxpr` does not cast its arguments. If an argument has a different dtype than
+the input variable in the Jaxpr, `ojx.eval_jaxpr` raises a `TypeError`. `ojx.jit` and
+`ojx.filter_jit` cast each argument to the dtype in the trace. If a function contains a
+primitive that oxijax does not support, oxijax raises a `NotImplementedError`.
+
+To compare the results with JAX, set `ojx.config.reference_evaluation = True`. oxijax
+then evaluates each Jaxpr with `jax.core.eval_jaxpr`, and the outputs are still NumPy
+arrays.
+
+## Roadmap
+
+### Current support
+
+- Arrays with the dtypes `bool`, `int32`, `int64`, `float32` and `float64`.
+- Unary elementwise primitives: `integer_pow`, `sin`, `tanh`, `sinh`, `exp`, `log`,
+  `sqrt`, `abs`, `neg`, `copy`, `not` and `is_finite`.
+- Binary elementwise primitives: `add`, `sub`, `mul`, `div`, `max`, `lt`, `eq`, `and`
+  and `or`, with NumPy broadcasting rules.
+- The `convert_element_type` primitive, for each pair of supported dtypes.
 - Reductions: `reduce_sum`, `reduce_max` and `reduce_and`.
-- Shape manipulation: `broadcast_in_dim`.
-- Selection and control flow: `select_n` (boolean predicate, two cases), `while` and `cond`.
+- Shape primitives: `broadcast_in_dim`.
+- Selection and control flow: `select_n` with a boolean predicate and two cases, `while`
+  and `cond`.
 - Higher-order primitives that evaluate another Jaxpr: `jit` and `custom_jvp_call`.
 
-Not everything, but having the basic structure already gives a good starting point for further extension :)
+### Limits
 
-Current limitations are:
-- Dtypes other than the five listed above (unsigned integers, `float16`, complex numbers) are not supported.
-- Only a subset of primitives is implemented. Programs that use others (for example the linear-algebra and indexing primitives needed by libraries like [Optimistix](https://github.com/patrick-kidger/optimistix)) will not run yet.
+- Other dtypes, such as unsigned integers, `float16` and complex numbers, are not
+  supported.
+- Programs that use other primitives do not run. For example,
+  [Optimistix](https://github.com/patrick-kidger/optimistix) needs linear algebra and
+  indexing primitives, and primitives that Equinox defines.
 
-## To-do list (or roadmap if you want to be fancy)
+### Next steps
 
-1. Collect a few interesting test cases (maybe simple examples from higher level JAX-based libraries like [Flax](https://flax.readthedocs.io/en/v0.8.1/examples/index.html)).
-2. ~~Implement all unary and binary primitives that have straightforward equivalents in `ndarray`.~~ Done for the common ones!
-3. ~~Implement control logic primitives like `cond` and `select`.~~ Done!
-4. Implement indexing primitives like `gather` (using the native integer arrays).
-5. ~~Implement type-generic arrays and operations to natively support integer and boolean arrays (and possibly `f32`).~~ Done!
-6. Keep going until all the test cases run!
+1. Collect more test cases, for example simple examples from libraries that use JAX,
+   such as [Flax](https://flax.readthedocs.io/en/v0.8.1/examples/index.html).
+2. Add indexing primitives such as `gather`, with the native integer arrays.
+3. Add the remaining primitives, until all test cases run.
+4. Evaluate [shape-polymorphic
+   traces](https://docs.jax.dev/en/latest/export/shape_poly.html). JAX compiles such a
+   trace again for each concrete shape.
+5. Evaluate traces on sparse arrays, without a change to the traced code.
+
+## License
+
+oxijax is licensed under the [Hippocratic License 3.0](LICENSE.md).

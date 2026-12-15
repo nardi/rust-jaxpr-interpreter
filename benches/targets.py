@@ -1,0 +1,172 @@
+"""Performance targets for oxijax, measured against JAX and NumPy.
+
+Run the script with `python benches/targets.py`. Each target times oxijax and a
+reference implementation, and compares the ratio of the median times with a limit.
+The script exits with status 1 if a target is not met.
+"""
+
+import statistics
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+import oxijax as ojx
+
+RUN_COUNT = 21
+"""The number of timed runs for each measurement. The median of the runs is used."""
+
+
+@dataclass(frozen=True)
+class Target:
+    """A performance target that compares oxijax with a reference."""
+
+    name: str
+    """A short description of the measured case."""
+
+    limit: float
+    """The highest allowed ratio of the oxijax time to the reference time."""
+
+    measure: Callable[[], tuple[float, float]]
+    """A function that returns the median oxijax time and the median reference time."""
+
+    enforced: bool = True
+    """If `False`, the target is measured and printed, but it does not change the exit
+    status."""
+
+
+def measure_median(function: Callable[[], object], repeat_count: int) -> float:
+    """Return the median time in seconds for one call of `function`.
+
+    Each of the `RUN_COUNT` runs calls `function` `repeat_count` times, and the time of a
+    run is divided by `repeat_count`.
+    """
+    function()
+    run_times = []
+    for _ in range(RUN_COUNT):
+        start = time.perf_counter()
+        for _ in range(repeat_count):
+            function()
+        run_times.append((time.perf_counter() - start) / repeat_count)
+    return statistics.median(run_times)
+
+
+def measure_call_overhead() -> tuple[float, float]:
+    """Time a cached call of a function with one small input and one equation."""
+    x = np.ones(4, dtype=np.float32)
+    oxijax_function = ojx.jit(lambda x: x + 1.0)
+    jax_function = jax.jit(lambda x: x + 1.0)
+
+    def call_jax() -> None:
+        jax_function(x).block_until_ready()
+
+    return measure_median(lambda: oxijax_function(x), 1000), measure_median(call_jax, 1000)
+
+
+def measure_equation_cost() -> tuple[float, float]:
+    """Time one equation on a small input, compared with a fixed time of 1 us.
+
+    The time of one equation is the difference between a function with 201 equations
+    and a function with 1 equation, divided by 200.
+    """
+
+    def add_repeatedly(x: jax.Array, count: int) -> jax.Array:
+        for _ in range(count):
+            x = x + 1.0
+        return x
+
+    x = np.ones(4, dtype=np.float32)
+    long_function = ojx.jit(lambda x: add_repeatedly(x, 201))
+    short_function = ojx.jit(lambda x: add_repeatedly(x, 1))
+    long_time = measure_median(lambda: long_function(x), 200)
+    short_time = measure_median(lambda: short_function(x), 200)
+    return (long_time - short_time) / 200, 1e-6
+
+
+def measure_elementwise() -> tuple[float, float]:
+    """Time a chain of elementwise operations on one million `float32` values."""
+    x = np.linspace(0.1, 1.0, 1_000_000, dtype=np.float32)
+    oxijax_function = ojx.jit(lambda x: jnp.sin(x) * jnp.exp(x) + jnp.sqrt(x))
+
+    def evaluate_numpy() -> np.ndarray:
+        return np.sin(x) * np.exp(x) + np.sqrt(x)
+
+    return measure_median(lambda: oxijax_function(x), 5), measure_median(evaluate_numpy, 5)
+
+
+FIRST_CALL_SCRIPT = """
+import sys, time
+import numpy as np
+import jax, jax.numpy as jnp
+import oxijax as ojx
+jit = ojx.jit if sys.argv[1] == "oxijax" else jax.jit
+def step(x, y):
+    for _ in range(20):
+        x = jnp.tanh(x * y + 1.0)
+        y = jnp.where(x < 0.5, x, y)
+    return x.sum(), y
+x = np.linspace(0.0, 1.0, 64, dtype=np.float32)
+start = time.perf_counter()
+jax.block_until_ready(jit(step)(x, x))
+print(time.perf_counter() - start)
+"""
+"""A script that prints the time of the first call of a jitted function. A new process
+runs it for each measurement, so that no trace or compilation is cached."""
+
+
+def measure_first_call() -> tuple[float, float]:
+    """Time the first call of a function with 60 equations, including the trace."""
+
+    def run_first_call(variant: str) -> float:
+        output = subprocess.run(
+            [sys.executable, "-c", FIRST_CALL_SCRIPT, variant],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        return float(output)
+
+    oxijax_times = [run_first_call("oxijax") for _ in range(5)]
+    jax_times = [run_first_call("jax") for _ in range(5)]
+    return statistics.median(oxijax_times), statistics.median(jax_times)
+
+
+TARGETS = (
+    Target("Cached call overhead, compared with `jax.jit`", 1.25, measure_call_overhead),
+    Target("Time per equation on 4 values, compared with 1 us", 1.0, measure_equation_cost),
+    # NumPy evaluates `sin` and `exp` with SIMD instructions, and the Rust interpreter
+    # calls the scalar functions in the Rust standard library for each element.
+    Target(
+        "Elementwise chain on 10^6 values, compared with NumPy",
+        1.5,
+        measure_elementwise,
+        enforced=False,
+    ),
+    Target("First call of 60 equations, compared with `jax.jit`", 0.2, measure_first_call),
+)
+"""The targets that the script checks."""
+
+
+def check_targets() -> bool:
+    """Measure each target, print the results and return `True` if all targets are met."""
+    all_met = True
+    for target in TARGETS:
+        oxijax_time, reference_time = target.measure()
+        ratio = oxijax_time / reference_time
+        met = ratio <= target.limit
+        all_met = all_met and (met or not target.enforced)
+        status = "met" if met else "NOT MET" if target.enforced else "not met, not enforced"
+        print(
+            f"{target.name}: oxijax {oxijax_time * 1e6:.1f} us, reference "
+            f"{reference_time * 1e6:.1f} us, ratio {ratio:.2f} (limit {target.limit}) {status}"
+        )
+    return all_met
+
+
+if __name__ == "__main__":
+    sys.exit(0 if check_targets() else 1)
