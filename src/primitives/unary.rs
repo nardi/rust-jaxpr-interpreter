@@ -9,8 +9,12 @@ use num_traits::{AsPrimitive, Float};
 use pyo3::{PyResult, exceptions::PyValueError, prelude::*, types::PyDict};
 
 use super::arithmetic::XlaArithmetic;
-use crate::dtype::{DynValue, dispatch_elementwise_unary, dispatch_elementwise_unary_into};
+use crate::dtype::{
+    DynValue, dispatch_elementwise_unary, dispatch_elementwise_unary_into,
+    dispatch_elementwise_unary_with_fallback,
+};
 use crate::parse::parse_parameter;
+use crate::simd::math::VectorizableFloat;
 
 /// An elementwise primitive with one operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,19 +178,23 @@ impl UnaryOperation {
         match self {
             UnaryOperation::IntegerPow { exponent } => evaluate_integer_pow(exponent, value),
             UnaryOperation::Sin => {
-                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.sin() })
+                dispatch_elementwise_unary_with_fallback!(name, value, {
+                    [F32, F64] => |element| element.vectorizable_sin(),
+                        if element.outside_trigonometric_range(),
+                        else element.sin(),
+                })
             }
             UnaryOperation::Tanh => {
-                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.tanh() })
+                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.vectorizable_tanh() })
             }
             UnaryOperation::Sinh => {
                 dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.sinh() })
             }
             UnaryOperation::Exp => {
-                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.exp() })
+                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.vectorizable_exp() })
             }
             UnaryOperation::Log => {
-                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.ln() })
+                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.vectorizable_ln() })
             }
             UnaryOperation::Sqrt => {
                 dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.sqrt() })
@@ -210,10 +218,18 @@ impl UnaryOperation {
                 [F32, F64] => |element| element.is_finite(),
             }),
             UnaryOperation::Cos => {
-                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.cos() })
+                dispatch_elementwise_unary_with_fallback!(name, value, {
+                    [F32, F64] => |element| element.vectorizable_cos(),
+                        if element.outside_trigonometric_range(),
+                        else element.cos(),
+                })
             }
             UnaryOperation::Tan => {
-                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.tan() })
+                dispatch_elementwise_unary_with_fallback!(name, value, {
+                    [F32, F64] => |element| element.vectorizable_tan(),
+                        if element.outside_trigonometric_range(),
+                        else element.tan(),
+                })
             }
             UnaryOperation::Asin => {
                 dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.asin() })
@@ -237,18 +253,18 @@ impl UnaryOperation {
                 dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.atanh() })
             }
             UnaryOperation::Exp2 => {
-                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.exp2() })
+                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.vectorizable_exp2() })
             }
             UnaryOperation::Expm1 => {
-                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.exp_m1() })
+                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.vectorizable_exp_m1() })
             }
             UnaryOperation::Log1p => {
-                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.ln_1p() })
+                dispatch_elementwise_unary!(name, value, { [F32, F64] => |element| element.vectorizable_ln_1p() })
             }
             // The logistic function is `1 / (1 + exp(-x))`, which saturates to 0 and 1 for large
             // magnitudes, as the JAX `logistic` primitive does.
             UnaryOperation::Logistic => dispatch_elementwise_unary!(name, value, {
-                [F32, F64] => |element| 1.0 / (1.0 + (-element).exp()),
+                [F32, F64] => |element| element.vectorizable_logistic(),
             }),
             // The square of a signed or unsigned integer wraps around on overflow, as in XLA.
             UnaryOperation::Square => dispatch_elementwise_unary!(name, value, {

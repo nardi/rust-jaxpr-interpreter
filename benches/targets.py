@@ -139,8 +139,8 @@ def measure_first_call() -> tuple[float, float]:
 TARGETS = (
     Target("Cached call overhead, compared with `jax.jit`", 1.25, measure_call_overhead),
     Target("Time per equation on 4 values, compared with 1 us", 1.0, measure_equation_cost),
-    # NumPy evaluates `sin` and `exp` with SIMD instructions, and the Rust interpreter
-    # calls the scalar functions in the Rust standard library for each element.
+    # NumPy overwrites temporary arrays in place, and oxijax allocates a new array for the
+    # result of each equation.
     Target(
         "Elementwise chain on 10^6 values, compared with NumPy",
         1.5,

@@ -10,7 +10,7 @@ use pyo3::{
 };
 
 use crate::dtype::DynValue;
-use crate::jaxpr::{Atom, ClosedJaxpr, InputVariable, VariableIndex};
+use crate::jaxpr::{Atom, ClosedJaxpr, InputVariable, Jaxpr, VariableIndex};
 
 /// The values of the variables in one Jaxpr while it is evaluated.
 #[derive(Debug)]
@@ -40,6 +40,11 @@ impl<'a> Environment<'a> {
             }
             Atom::Literal(value) => Ok(value.view()),
         }
+    }
+
+    /// Remove the value in the slot of a variable, so that the memory of the value is released.
+    fn release(&mut self, index: VariableIndex) {
+        self.slots[index] = None;
     }
 
     /// Store a value in the slot of a variable.
@@ -113,6 +118,25 @@ impl<'a> Environment<'a> {
     }
 }
 
+/// Return, for each variable, the position of the last equation that reads the variable. A
+/// variable that no equation reads, or that the Jaxpr returns, has no position.
+fn find_last_reads(jaxpr: &Jaxpr) -> Vec<Option<usize>> {
+    let mut last_reads = vec![None; jaxpr.variable_count];
+    for (position, equation) in jaxpr.equations.iter().enumerate() {
+        for atom in equation.inputs.iter() {
+            if let Atom::Variable(index) = atom {
+                last_reads[*index] = Some(position);
+            }
+        }
+    }
+    for atom in jaxpr.outputs.iter() {
+        if let Atom::Variable(index) = atom {
+            last_reads[*index] = None;
+        }
+    }
+    last_reads
+}
+
 /// Evaluate a `ClosedJaxpr` on the arguments and return the owned output values.
 ///
 /// Each call creates its own environment, so the lifetime `'a` of the arguments is independent of
@@ -131,7 +155,8 @@ pub fn evaluate_jaxpr<'a, 'out>(
     )?;
     environment.write_checked(&jaxpr.argument_variables, arguments, "Argument")?;
 
-    for equation in jaxpr.equations.iter() {
+    let last_reads = find_last_reads(jaxpr);
+    for (position, equation) in jaxpr.equations.iter().enumerate() {
         let outputs = {
             let inputs = equation
                 .inputs
@@ -142,6 +167,15 @@ pub fn evaluate_jaxpr<'a, 'out>(
         };
         for (&index, value) in equation.outputs.iter().zip(outputs) {
             environment.write(index, value);
+        }
+        // Release each value after its last read. The allocator can then reuse the memory
+        // for the outputs of the next equations.
+        for atom in equation.inputs.iter() {
+            if let Atom::Variable(index) = atom
+                && last_reads[*index] == Some(position)
+            {
+                environment.release(*index);
+            }
         }
     }
 

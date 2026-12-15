@@ -238,3 +238,61 @@ def test_digamma_on_grid(dtype, assert_matches_jax):
         enable_x64=requires_x64(dtype),
         absolute_tolerance=1e-6,
     )
+
+
+KERNEL_FUNCTIONS = [
+    jnp.exp,
+    jnp.exp2,
+    jnp.expm1,
+    jnp.log,
+    jnp.log1p,
+    jnp.tanh,
+    jax.nn.sigmoid,
+    jnp.sin,
+    jnp.cos,
+    jnp.tan,
+]
+
+
+def kernel_inputs(dtype):
+    """Return inputs that contain special values and values with large magnitudes."""
+    special = [0.0, -0.0, 1.0, -1.0, 1e-10, -1e-10, 0.3, -0.3, np.inf, -np.inf, np.nan]
+    large = [100.0, -100.0, 1e4, -1e4, 1e7, -1e7, 1e30]
+    return np.array(special + large + list(np.linspace(-20.0, 20.0, 301)), dtype=dtype)
+
+
+@pytest.mark.parametrize("dtype", FLOAT_DTYPES)
+@pytest.mark.parametrize("f", KERNEL_FUNCTIONS)
+def test_vectorized_functions(f, dtype, assert_matches_jax):
+    """The vectorized kernels match JAX on special values, large values and a grid."""
+    assert_matches_jax(
+        f,
+        kernel_inputs(dtype),
+        enable_x64=requires_x64(dtype),
+        absolute_tolerance=1e-4,
+    )
+
+
+@pytest.mark.parametrize("f", [jnp.sin, jnp.cos, jnp.tan])
+def test_trigonometric_functions_beyond_limit(f, assert_matches_jax):
+    """The trigonometric functions match JAX for arguments beyond the vectorized limit."""
+    values = np.array([1.0, 3e4, -3e4, 2e9, -2e9, 1e30, 2.0, np.inf], dtype=np.float32)
+    assert_matches_jax(f, values, absolute_tolerance=1e-3)
+
+
+@pytest.mark.parametrize("f", [jnp.sin, jnp.exp])
+def test_vectorized_functions_on_transposed_input(f, assert_matches_jax):
+    """The vectorized kernels match JAX when the input does not have a contiguous layout."""
+    values = np.linspace(-3.0, 3.0, 12, dtype=np.float32).reshape(3, 4)
+    assert_matches_jax(f, values.T, absolute_tolerance=1e-5)
+    assert_matches_jax(lambda x: jnp.sin(x * 3e9), values.T, absolute_tolerance=1e-3)
+
+
+def test_binary_with_scalar_on_either_side(assert_matches_jax):
+    """A binary primitive matches JAX when a scalar is the left or the right operand."""
+    values = np.linspace(-3.0, 3.0, 12, dtype=np.float32).reshape(3, 4)
+    assert_matches_jax(lambda x: 2.0 - x, values)
+    assert_matches_jax(lambda x: x - 2.0, values)
+    assert_matches_jax(lambda x, y: x + y, values, np.float32(1.5))
+    assert_matches_jax(lambda x, y: y + x, values, np.float32(1.5))
+    assert_matches_jax(lambda x: x * jnp.ones((4,), jnp.float32), values)
