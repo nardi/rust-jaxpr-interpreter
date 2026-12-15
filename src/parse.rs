@@ -18,7 +18,7 @@ use crate::dtype::{DType, DynValue, with_dtypes};
 use crate::jaxpr::{
     AbstractValue, Atom, ClosedJaxpr, Equation, InputVariable, Jaxpr, VariableIndex,
 };
-use crate::primitives::{Call, Callback, Primitive, parse_primitive};
+use crate::primitives::{Call, Callback, FfiCall, Primitive, parse_primitive};
 
 /// Define `PyDynArray`, with one variant for each dtype in `with_dtypes`.
 macro_rules! define_py_dyn_array {
@@ -83,7 +83,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyDynArray<'py> {
 }
 
 /// Copy a NumPy array or a JAX value into an owned dtype-generic value.
-fn parse_owned_value(object: &Bound<'_, PyAny>) -> PyResult<DynValue<'static>> {
+pub fn parse_owned_value(object: &Bound<'_, PyAny>) -> PyResult<DynValue<'static>> {
     let array: PyDynArray = object.extract()?;
     Ok(array.as_view().into_owned())
 }
@@ -306,15 +306,19 @@ impl VariableNumbering {
             })
         } else {
             let primitive_object = equation.getattr("primitive")?;
-            let callback = Callback::parse(&primitive_name, &primitive_object, &parameters)?;
-            match callback {
-                Some(callback) => Primitive::Callback(callback),
-                None => match parse_primitive(&primitive_name, &parameters) {
+            if let Some(callback) =
+                Callback::parse(&primitive_name, &primitive_object, &parameters)?
+            {
+                Primitive::Callback(callback)
+            } else if let Some(call) = FfiCall::parse(&primitive_name, &parameters)? {
+                Primitive::FfiCall(call)
+            } else {
+                match parse_primitive(&primitive_name, &parameters) {
                     Err(error) if error.is_instance_of::<PyNotImplementedError>(equation.py()) => {
                         lower_unsupported_equation(equation, error)?
                     }
                     parsed => parsed?,
-                },
+                }
             }
         };
         let inputs = self.parse_atoms(&equation.getattr("invars")?)?;
@@ -505,6 +509,24 @@ constant = create_variable()
             );
             let error = parse_jaxpr(&jaxpr).unwrap_err();
             assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+
+    /// `parse_owned_value` copies a NumPy array into a value with the same dtype and elements.
+    #[test]
+    fn parse_owned_value_copies_a_numpy_array() {
+        Python::initialize();
+        Python::attach(|py| {
+            let array = py
+                .eval(
+                    c_str!("__import__('numpy').arange(3, dtype='int32')"),
+                    None,
+                    None,
+                )
+                .unwrap();
+            let value = parse_owned_value(&array).unwrap();
+            assert_eq!(value.dtype(), crate::dtype::DType::I32);
+            assert_eq!(value.shape(), &[3]);
         });
     }
 }

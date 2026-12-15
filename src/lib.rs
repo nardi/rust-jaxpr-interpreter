@@ -11,6 +11,7 @@ mod native_jaxpr;
 mod parse;
 mod primitives;
 mod simd;
+mod xla_ffi;
 
 use pyo3::prelude::*;
 

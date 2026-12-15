@@ -18,6 +18,7 @@ mod convolution;
 mod cumulative;
 mod custom_reduction;
 mod dot_general;
+mod ffi_call;
 mod fft;
 mod higher_order;
 mod identity;
@@ -60,6 +61,7 @@ pub use convolution::Convolution;
 pub use cumulative::Cumulative;
 pub use custom_reduction::{CustomReduction, CustomWindowReduction};
 pub use dot_general::DotGeneral;
+pub use ffi_call::FfiCall;
 pub use fft::Fft;
 pub use higher_order::{Call, CustomLinearSolve, PlatformIndex};
 pub use identity::Identity;
@@ -138,6 +140,7 @@ pub enum Primitive {
     Cond(Cond),
     Scan(Scan),
     Callback(Callback),
+    FfiCall(FfiCall),
     Call(Call),
     CustomLinearSolve(CustomLinearSolve),
     PlatformIndex(PlatformIndex),
@@ -311,6 +314,7 @@ impl Primitive {
             Primitive::Cond(cond) => cond.output_count(),
             Primitive::Scan(scan) => scan.output_count(),
             Primitive::Callback(callback) => callback.output_count(),
+            Primitive::FfiCall(call) => call.output_count(),
             Primitive::Call(call) => call.output_count(),
             Primitive::CustomLinearSolve(solve) => solve.output_count(),
             Primitive::PlatformIndex(_) => 1,
@@ -500,6 +504,7 @@ impl Primitive {
             Primitive::Cond(cond) => cond.evaluate(inputs),
             Primitive::Scan(scan) => scan.evaluate(inputs),
             Primitive::Callback(callback) => callback.evaluate(inputs),
+            Primitive::FfiCall(call) => call.evaluate(inputs),
             Primitive::Call(call) => call.evaluate(inputs),
             Primitive::CustomLinearSolve(solve) => solve.evaluate(inputs),
             Primitive::PlatformIndex(platform) => Ok(vec![platform.evaluate()]),

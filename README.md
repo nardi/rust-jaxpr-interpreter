@@ -188,6 +188,14 @@ arrays.
   `vprim`, `unvmap_any`, `unvmap_all`, `unvmap_max`, `maybe_set`, `select_if_vmap`,
   `announce_jaxpr` and `noinline`) with `jax.vmap`, `jax.grad` and `jax.jvp` inside and
   outside of `ojx.jit`.
+- The `ffi_call` primitive, which `jax.ffi.ffi_call` creates. oxijax calls the native
+  handler that a library registered with `jax.ffi.register_ffi_target`, without XLA. The
+  handler receives each array in the layout that the equation requests. An input that
+  has this layout and an address aligned to 16 bytes is not copied. Each result is
+  allocated with its layout, so it needs no copy. An input that is aliased to an output
+  is always copied into the buffer of the output, because oxijax never changes an array
+  of the caller. A primitive of another library is evaluated through `ffi_call` when its
+  `impl` rule calls `jax.ffi.ffi_call`. The tests call the LAPACK handlers in `jaxlib`.
 - Random numbers with the Threefry-2x32 generator, for typed keys from `jax.random.key`
   and legacy keys from `jax.random.PRNGKey`. The primitives are `random_seed`,
   `random_split`, `random_fold_in`, `random_bits`, `random_wrap`, `random_unwrap`,
@@ -276,6 +284,13 @@ arrays.
   cached call of `jax.jit`, because the interpreter evaluates each equation of the
   solver loop. The first call is about three times faster than the first call of
   `jax.jit`, because oxijax does not compile.
+- The `ffi_call` primitive supports the CPU platform and the custom call API version 4,
+  which is the typed FFI. Another version raises `NotImplementedError`. oxijax calls
+  only the `execute` stage of a handler. The functions of the C API for the state, the
+  execution context, the stream, the futures and the registration of handlers return
+  an error with the code `UNIMPLEMENTED`, so a handler that calls them raises
+  `RuntimeError`. A handler is native code and can corrupt the memory of the process if
+  it writes outside of its buffers.
 - Programs that use other primitives do not run.
 
 ### Next steps
