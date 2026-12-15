@@ -4,10 +4,12 @@
 //! identity element of the operation, for example zero for `reduce_sum`.
 
 use ndarray::{ArrayD, Axis, CowArray, IxDyn};
-use pyo3::{PyResult, exceptions::PyTypeError, prelude::*, types::PyDict};
+use num_traits::{Bounded, Float, Zero};
+use pyo3::{PyResult, prelude::*, types::PyDict};
 
+use super::arithmetic::XlaArithmetic;
 use super::binary::maximum_with_nan;
-use crate::dtype::DynValue;
+use crate::dtype::{DynValue, unsupported_dtype_error};
 use crate::parse::parse_parameter;
 
 /// The operation that combines the elements in a reduction.
@@ -55,44 +57,45 @@ impl Reduction {
     /// Reduce `value` over the axes and return the owned result.
     pub fn evaluate<'r>(&self, value: &DynValue) -> PyResult<DynValue<'r>> {
         let axes = &self.axes;
-        match (self.operation, value) {
-            (ReductionOperation::Sum, DynValue::I32(array)) => Ok(DynValue::I32(
-                reduce_axes(array, axes, 0, |a, b| a + b).into(),
-            )),
-            (ReductionOperation::Sum, DynValue::I64(array)) => Ok(DynValue::I64(
-                reduce_axes(array, axes, 0, |a, b| a + b).into(),
-            )),
-            (ReductionOperation::Sum, DynValue::F32(array)) => Ok(DynValue::F32(
-                reduce_axes(array, axes, 0.0, |a, b| a + b).into(),
-            )),
-            (ReductionOperation::Sum, DynValue::F64(array)) => Ok(DynValue::F64(
-                reduce_axes(array, axes, 0.0, |a, b| a + b).into(),
-            )),
+        let name = self.name();
+        match self.operation {
+            // Integer sums wrap around on overflow, as in XLA.
+            ReductionOperation::Sum => dispatch_elementwise_reduction!(name, value, {
+                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] =>
+                    |array| reduce_axes(array, axes, Zero::zero(), XlaArithmetic::xla_add),
+            }),
             // Integer maxima start from the smallest value of the type. Floating point maxima
             // start from negative infinity and propagate NaN.
-            (ReductionOperation::Max, DynValue::I32(array)) => Ok(DynValue::I32(
-                reduce_axes(array, axes, i32::MIN, |a, b| a.max(b)).into(),
-            )),
-            (ReductionOperation::Max, DynValue::I64(array)) => Ok(DynValue::I64(
-                reduce_axes(array, axes, i64::MIN, |a, b| a.max(b)).into(),
-            )),
-            (ReductionOperation::Max, DynValue::F32(array)) => Ok(DynValue::F32(
-                reduce_axes(array, axes, f32::NEG_INFINITY, maximum_with_nan).into(),
-            )),
-            (ReductionOperation::Max, DynValue::F64(array)) => Ok(DynValue::F64(
-                reduce_axes(array, axes, f64::NEG_INFINITY, maximum_with_nan).into(),
-            )),
-            (ReductionOperation::And, DynValue::Bool(array)) => Ok(DynValue::Bool(
-                reduce_axes(array, axes, true, |a, b| a && b).into(),
-            )),
-            (_, other) => Err(PyTypeError::new_err(format!(
-                "The primitive `{}` is not supported for dtype `{}`.",
-                self.name(),
-                other.dtype().name()
-            ))),
+            ReductionOperation::Max => dispatch_elementwise_reduction!(name, value, {
+                [I8, I16, I32, I64, U8, U16, U32, U64] =>
+                    |array| reduce_axes(array, axes, Bounded::min_value(), Ord::max),
+                [F32, F64] =>
+                    |array| reduce_axes(array, axes, Float::neg_infinity(), maximum_with_nan),
+            }),
+            ReductionOperation::And => dispatch_elementwise_reduction!(name, value, {
+                [Bool] => |array| reduce_axes(array, axes, true, |a, b| a && b),
+            }),
         }
     }
 }
+
+/// Apply a reduction expression to the array in a value, and return the result in the same
+/// variant. Each arm lists a group of variants, and a value of a dtype that no arm lists raises
+/// `TypeError`.
+macro_rules! dispatch_elementwise_reduction {
+    (
+        $primitive_name:expr, $value:expr,
+        { $([$($variant:ident),+ $(,)?] => |$array:ident| $body:expr),+ $(,)? }
+    ) => {
+        match $value {
+            $($(DynValue::$variant($array) => Ok(DynValue::$variant(($body).into())),)+)+
+            #[allow(unreachable_patterns)]
+            other => Err(unsupported_dtype_error($primitive_name, other)),
+        }
+    };
+}
+
+use dispatch_elementwise_reduction;
 
 /// Reduce an array over the given axes by repeatedly combining elements, starting from an
 /// identity value. The identity is used so that reducing over an empty axis returns it. The
@@ -129,6 +132,7 @@ mod tests {
     use super::*;
     use crate::dtype::assert_value_eq;
     use ndarray::{arr0, array};
+    use pyo3::exceptions::PyTypeError;
 
     /// The `name` method returns the JAX primitive name of each reduction.
     #[test]
