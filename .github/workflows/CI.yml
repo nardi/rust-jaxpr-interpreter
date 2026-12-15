@@ -26,6 +26,10 @@ jobs:
           tool: cargo-llvm-cov
       - name: Install the Python dependencies
         run: uv sync --no-install-project
+      - name: Install the XLA fallback
+        # The package cyxla requires a newer JAX than oxijax supports, so it is installed
+        # without its dependencies.
+        run: uv pip install --no-deps cyxla cyxla-pjrt-cpu
       - name: Check the Rust formatting
         run: cargo fmt --check
       - name: Run Clippy

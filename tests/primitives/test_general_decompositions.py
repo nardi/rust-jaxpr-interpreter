@@ -292,15 +292,23 @@ def test_eig_of_non_finite_matrix():
     assert np.isnan(values[1]).all() and np.isnan(left[1]).all() and np.isnan(right[1]).all()
 
 
+def test_schur_with_a_selection_runs_with_xla():
+    """A Schur decomposition with a `select_callable` runs with XLA."""
+    pytest.importorskip("cyxla")
+    matrix = _random((4, 4), np.float64, 12)
+
+    def function(x):
+        return linalg.schur(x, select_callable=lambda value: value.real < 0)
+
+    for actual, expected in zip(ojx.jit(function)(matrix), jax.jit(function)(matrix), strict=True):
+        np.testing.assert_allclose(actual, expected, atol=1e-10)
+
+
 def test_decompositions_reject_unsupported_parameters():
-    """Parameters that oxijax does not support raise a `NotImplementedError`."""
+    """Parameters that oxijax and XLA do not support raise a `NotImplementedError`."""
     matrix = _random((4, 4), np.float64, 12)
     with pytest.raises(NotImplementedError, match="sort_eig_vals"):
         ojx.jit(lambda x: linalg.schur(x, sort_eig_vals=True, select_callable=None))(matrix)
-    with pytest.raises(NotImplementedError, match="select_callable"):
-        ojx.jit(lambda x: linalg.schur(x, select_callable=lambda value: value.real < 0))(matrix)
-    with pytest.raises(NotImplementedError, match="implementation"):
-        ojx.jit(lambda x: linalg.eig(x, implementation=linalg.EigImplementation.LAPACK))(matrix)
 
 
 @pytest.mark.parametrize(

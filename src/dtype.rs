@@ -57,6 +57,13 @@ macro_rules! define_dtypes {
                 }
             }
 
+            /// The size of one element in bytes.
+            pub fn item_size(self) -> usize {
+                match self {
+                    $(DType::$variant => $size,)*
+                }
+            }
+
             /// Whether the dtype is a signed or unsigned integer type.
             pub fn is_integer(self) -> bool {
                 match self {
@@ -696,6 +703,14 @@ mod tests {
 
     use super::*;
     use ndarray::{arr0, array};
+
+    /// The item size of a dtype is the size in bytes of its element type.
+    #[test]
+    fn item_size_is_the_size_of_the_element_type() {
+        assert_eq!(DType::Bool.item_size(), 1);
+        assert_eq!(DType::I32.item_size(), size_of::<i32>());
+        assert_eq!(DType::F64.item_size(), size_of::<f64>());
+    }
 
     /// The error for an unsupported dtype names the primitive and the dtype.
     #[test]
