@@ -89,5 +89,7 @@ class TracedComputation:
 
 def create_traced_computation(traced: jax.stages.Traced) -> TracedComputation:
     """Create a `TracedComputation` from the result of `jax.jit(...).trace(...)`."""
-    input_dtypes = tuple(variable.aval.dtype for variable in traced.jaxpr.jaxpr.invars)
-    return TracedComputation(PreparedJaxpr(traced.jaxpr), input_dtypes, traced.out_tree)
+    # The lojax Jaxpr contains only the standard JAX types, and has the same inputs and outputs.
+    jaxpr = traced.lojax.jaxpr
+    input_dtypes = tuple(variable.aval.dtype for variable in jaxpr.jaxpr.invars)
+    return TracedComputation(PreparedJaxpr(jaxpr), input_dtypes, traced.out_tree)

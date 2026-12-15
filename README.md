@@ -157,7 +157,9 @@ arrays.
   the operand with NaN for floating point values, with the smallest value for signed
   integers and with the largest value for unsigned integers, unless `fill_value` is set.
 - Selection and control flow: `select_n` with a boolean predicate and two cases or an
-  integer predicate and any number of cases, `while` and `cond`.
+  integer predicate and any number of cases, `while`, `cond` and `scan`. The `cond`
+  primitive supports any number of branches, and `scan` supports `reverse` and a length
+  of zero.
 - The `dot_general` primitive, for `float32`, `float64` and the integer dtypes, with the
   `preferred_element_type` parameter. The floating point products use
   [faer](https://github.com/sarah-quinones/faer-rs).
@@ -168,7 +170,20 @@ arrays.
   `subset_by_index` and `algorithm`. The `qr` primitive does not support pivoting.
 - The `custom_linear_solve` primitive, which evaluates only its solver, and the
   `platform_index` primitive, which selects the branch for the CPU.
-- Higher-order primitives that evaluate another Jaxpr: `jit` and `custom_jvp_call`.
+- Higher-order primitives that evaluate another Jaxpr: `jit`, `closed_call`, `remat2`,
+  `composite`, `custom_jvp_call` and `custom_vjp_call`. The `custom_jvp_call` and
+  `custom_vjp_call` primitives evaluate only the primal function.
+- Callback primitives: `pure_callback`, `io_callback`, `debug_callback` and
+  `debug_print`. The callback receives NumPy arrays. A `pure_callback` or
+  `io_callback` that returns another shape or dtype than the one the equation declares
+  raises a `ValueError`.
+- Equinox and Lineax primitives that oxijax replaces with ordinary JAX operations when
+  it parses a Jaxpr: `linear_solve`, `vprim`, `unvmap_any`, `unvmap_all`, `unvmap_max`,
+  `maybe_set`, `select_if_vmap`, `announce_jaxpr` and `noinline`. The tests check these
+  primitives with `jax.vmap`, `jax.grad` and `jax.jvp` inside and outside of `ojx.jit`.
+- Libraries that run: the Optimistix solvers `Newton`, `BFGS` and
+  `LevenbergMarquardt`, and the Diffrax solver `Tsit5` with a constant or an adaptive
+  step size.
 
 ### Limits
 
@@ -185,9 +200,11 @@ arrays.
   results. The products `Q R`, `U S V^T` and `V diag(w) V^T` are equal up to rounding
   errors. The `cholesky` primitive returns NaN for a matrix that is not positive
   definite, like XLA does.
-- Programs that use other primitives do not run. For example,
-  [Optimistix](https://github.com/patrick-kidger/optimistix) needs primitives that
-  Equinox and Lineax define, such as `linear_solve`.
+- A cached call of an Optimistix `Newton` solver takes more than 20 times as long as a
+  cached call of `jax.jit`, because the interpreter evaluates each equation of the
+  solver loop. The first call is about three times faster than the first call of
+  `jax.jit`, because oxijax does not compile.
+- Programs that use other primitives do not run.
 
 ### Next steps
 
