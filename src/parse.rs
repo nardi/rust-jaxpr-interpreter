@@ -83,13 +83,13 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyDynArray<'py> {
 }
 
 /// Copy a NumPy array or a JAX value into an owned dtype-generic value.
-pub fn parse_owned_value(object: &Bound<'_, PyAny>) -> PyResult<DynValue<'static>> {
+fn parse_owned_value(object: &Bound<'_, PyAny>) -> PyResult<DynValue<'static>> {
     let array: PyDynArray = object.extract()?;
     Ok(array.as_view().into_owned())
 }
 
 /// Return whether a dtype object is the dtype of typed keys, which has an `_impl` attribute.
-pub fn is_key_dtype(dtype: &Bound<'_, PyAny>) -> bool {
+fn is_key_dtype(dtype: &Bound<'_, PyAny>) -> bool {
     dtype.hasattr("_impl").unwrap_or(false)
 }
 
@@ -340,6 +340,8 @@ impl VariableNumbering {
 
 #[cfg(test)]
 mod tests {
+    //! Tests for the conversion from Python Jaxpr objects.
+
     use pyo3::{ffi::c_str, types::PyModule};
 
     use super::*;
@@ -389,6 +391,48 @@ constant = create_variable()
     ) -> Bound<'py, PyAny> {
         let code = std::ffi::CString::new(expression).unwrap();
         module.py().eval(&code, Some(&module.dict()), None).unwrap()
+    }
+
+    /// A parameter is read from the `params` dictionary with the type that the caller names.
+    #[test]
+    fn parse_parameter_reads_a_typed_value_and_reports_a_missing_name() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            parameters.set_item("axis", 3).unwrap();
+            assert_eq!(parse_parameter::<usize>(&parameters, "axis").unwrap(), 3);
+            assert!(parse_parameter::<usize>(&parameters, "missing").is_err());
+        });
+    }
+
+    /// A `ClosedJaxpr` parameter is read from the `params` dictionary.
+    #[test]
+    fn parse_closed_jaxpr_parameter_reads_a_nested_jaxpr() {
+        with_fake_jax(|py, module| {
+            let closed_jaxpr = evaluate_expression(
+                module,
+                "Namespace(jaxpr=create_jaxpr([], [x], [], [x]), consts=[])",
+            );
+            let parameters = PyDict::new(py);
+            parameters.set_item("jaxpr", closed_jaxpr).unwrap();
+            let parsed = parse_closed_jaxpr_parameter(&parameters, "jaxpr").unwrap();
+            assert_eq!(parsed.jaxpr.argument_variables.len(), 1);
+            assert!(parse_closed_jaxpr_parameter(&parameters, "missing").is_err());
+        });
+    }
+
+    /// A sequence of constants is copied into one value for each element.
+    #[test]
+    fn parse_constants_copies_each_element() {
+        with_fake_jax(|_, module| {
+            let constants = evaluate_expression(
+                module,
+                "[np.ones(2, dtype=np.float32), np.zeros(3, dtype=np.int32)]",
+            );
+            let parsed = parse_constants(&constants).unwrap();
+            assert_eq!(parsed.len(), 2);
+            assert_eq!(parsed[1].shape(), &[3]);
+        });
     }
 
     /// Each `Var` has one index, in the order of its first appearance.

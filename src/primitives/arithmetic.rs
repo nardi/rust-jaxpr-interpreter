@@ -224,7 +224,28 @@ implement_float_next_after!(f32, f64);
 
 #[cfg(test)]
 mod tests {
+    //! Tests for the elementwise arithmetic functions.
+
     use super::*;
+
+    /// The traits `XlaArithmetic`, `XlaShift` and `XlaNextAfter` are usable as bounds of generic
+    /// code, and one trait applies to all dtypes that it names.
+    #[test]
+    fn traits_are_usable_as_generic_bounds() {
+        fn add_and_negate<T: XlaArithmetic>(left: T, right: T) -> T {
+            left.xla_add(right).xla_neg()
+        }
+        fn shift_left_then_right<T: XlaShift>(value: T, count: T) -> T {
+            value.xla_shift_left(count).xla_shift_right_logical(count)
+        }
+        fn step_toward<T: XlaNextAfter>(value: T, toward: T) -> T {
+            value.xla_next_after(toward)
+        }
+        assert_eq!(add_and_negate(1i32, 2), -3);
+        assert_eq!(add_and_negate(1.5f64, 2.0), -3.5);
+        assert_eq!(shift_left_then_right(3u8, 2), 3);
+        assert_eq!(step_toward(0.0f32, 1.0), f32::from_bits(1));
+    }
 
     /// Signed shifts return zero for a count at or above the width, and the sign fill for an
     /// arithmetic right shift.

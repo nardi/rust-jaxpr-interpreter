@@ -11,6 +11,7 @@
 pub mod math;
 pub mod threefry;
 
+pub use math::VectorizableFloat;
 pub use threefry::{hash_pair, hash_pairs};
 
 use std::mem::MaybeUninit;
@@ -323,4 +324,98 @@ impl<Element: Float> WithSimd for SumBlocks<'_, Element> {
 /// block.
 pub fn sum_blocks<Element: Float>(values: &[Element]) -> Vec<Element> {
     Arch::new().dispatch(SumBlocks { values })
+}
+
+#[cfg(test)]
+mod tests {
+    //! The tests run each loop on a standard-layout array and compare the result with an
+    //! ordinary iterator. A transposed array and an array of a different shape cover the paths
+    //! where a loop does not apply.
+
+    use super::*;
+    use ndarray::array;
+
+    /// The `map_elements` function applies the function to each element of an array.
+    #[test]
+    fn map_elements_applies_the_function_to_each_element() {
+        let input = CowArray::from(array![[1.0f32, 2.0], [3.0, 4.0]].into_dyn());
+        let output = map_elements(&input, |element| element * 2.0);
+        assert_eq!(output, array![[2.0f32, 4.0], [6.0, 8.0]].into_dyn());
+    }
+
+    /// The `map_elements` function maps a transposed array in the order of its indices.
+    #[test]
+    fn map_elements_maps_a_transposed_array() {
+        let transposed = array![[1, 2], [3, 4]].into_dyn().reversed_axes();
+        let input = CowArray::from(transposed);
+        let output = map_elements(&input, |element| element + 1);
+        assert_eq!(output, array![[2, 4], [3, 5]].into_dyn());
+    }
+
+    /// The `map_elements_with_fallback` function uses the fallback for the marked elements only.
+    #[test]
+    fn map_elements_with_fallback_uses_the_fallback_for_marked_elements() {
+        let input = CowArray::from(array![1.0f64, -2.0, 3.0].into_dyn());
+        let output = map_elements_with_fallback(
+            &input,
+            |element| element * 10.0,
+            |element| element < 0.0,
+            |_| 0.0,
+        );
+        assert_eq!(output, array![10.0f64, 0.0, 30.0].into_dyn());
+    }
+
+    /// The `map_elements_with_fallback` function also supports a transposed array.
+    #[test]
+    fn map_elements_with_fallback_maps_a_transposed_array() {
+        let transposed = array![[1.0f32, -2.0], [3.0, 4.0]]
+            .into_dyn()
+            .reversed_axes();
+        let input = CowArray::from(transposed);
+        let output = map_elements_with_fallback(
+            &input,
+            |element| element * 10.0,
+            |element| element < 0.0,
+            |_| 0.0,
+        );
+        assert_eq!(output, array![[10.0f32, 30.0], [0.0, 40.0]].into_dyn());
+    }
+
+    /// The `zip_elements` function combines arrays of equal shape and a scalar with an array.
+    #[test]
+    fn zip_elements_combines_equal_shapes_and_scalars() {
+        let array = CowArray::from(array![1, 2, 3].into_dyn());
+        let scalar = CowArray::from(array![10].into_dyn());
+        let sum = zip_elements(&array, &array, &|left, right| left + right).unwrap();
+        assert_eq!(sum, array![2, 4, 6].into_dyn());
+        let shifted = zip_elements(&array, &scalar, &|left, right| left + right).unwrap();
+        assert_eq!(shifted, array![11, 12, 13].into_dyn());
+        let reversed = zip_elements(&scalar, &array, &|left, right| left - right).unwrap();
+        assert_eq!(reversed, array![9, 8, 7].into_dyn());
+    }
+
+    /// The `zip_elements` function returns `None` for operands that need a broadcast.
+    #[test]
+    fn zip_elements_returns_none_for_operands_that_need_a_broadcast() {
+        let matrix = CowArray::from(array![[1, 2], [3, 4]].into_dyn());
+        let row = CowArray::from(array![1, 2].into_dyn());
+        assert!(zip_elements(&matrix, &row, &|left, right| left + right).is_none());
+    }
+
+    /// The `fold_elements` function combines all elements with the neutral element.
+    #[test]
+    fn fold_elements_combines_all_elements() {
+        let values: Vec<i32> = (1..=100).collect();
+        assert_eq!(fold_elements(&values, 0, |left, right| left + right), 5050);
+        assert_eq!(fold_elements(&values, i32::MIN, i32::max), 100);
+        assert_eq!(fold_elements::<i32>(&[], 0, |left, right| left + right), 0);
+    }
+
+    /// The `sum_blocks` function returns one sum for each block of `SUM_BLOCK_SIZE` elements.
+    #[test]
+    fn sum_blocks_returns_one_sum_for_each_block() {
+        let values = vec![1.0f32; SUM_BLOCK_SIZE + 3];
+        let sums = sum_blocks(&values);
+        assert_eq!(sums, [SUM_BLOCK_SIZE as f32, 3.0]);
+    }
 }

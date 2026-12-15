@@ -497,7 +497,7 @@ impl Primitive {
 }
 
 /// Copy a view into a new array with the standard (row-major) layout.
-fn copy_to_standard_layout<T>(view: ndarray::ArrayViewD<'_, T>) -> ndarray::ArrayD<T>
+pub(super) fn copy_to_standard_layout<T>(view: ndarray::ArrayViewD<'_, T>) -> ndarray::ArrayD<T>
 where
     T: Clone,
 {
@@ -511,7 +511,7 @@ where
 }
 
 /// Create the `ValueError` for a parameter or an operand that is not valid for a primitive.
-fn create_invalid_parameter_error(primitive: &str, message: String) -> PyErr {
+pub(super) fn create_invalid_parameter_error(primitive: &str, message: String) -> PyErr {
     PyValueError::new_err(format!(
         "The primitive `{primitive}` received invalid input. {message}"
     ))
@@ -526,7 +526,7 @@ fn read_single_input<'v, 'a>(inputs: &'v [DynValue<'a>]) -> PyResult<&'v DynValu
 }
 
 /// Create the error for an equation with the wrong number of inputs.
-fn create_input_count_error(expected_count: usize, actual_count: usize) -> PyErr {
+pub(super) fn create_input_count_error(expected_count: usize, actual_count: usize) -> PyErr {
     PyValueError::new_err(format!(
         "The primitive expects {expected_count} inputs, but the equation has {actual_count}."
     ))
@@ -534,6 +534,8 @@ fn create_input_count_error(expected_count: usize, actual_count: usize) -> PyErr
 
 #[cfg(test)]
 mod tests {
+    //! Tests for the parsing of primitives and the helpers that the primitives share.
+
     use super::*;
     use crate::dtype::DType;
     use crate::dtype::assert_value_eq;
@@ -854,5 +856,50 @@ mod tests {
         let outputs = primitive.evaluate(std::slice::from_ref(&input)).unwrap();
         assert_value_eq!(outputs[0], I32, array![3].into_dyn());
         assert!(primitive.evaluate(&[input.view(), input.view()]).is_err());
+    }
+
+    /// The `create_invalid_parameter_error` function creates a `ValueError` that names the
+    /// primitive.
+    #[test]
+    fn invalid_parameter_names_the_primitive() {
+        Python::initialize();
+        Python::attach(|py| {
+            let error =
+                create_invalid_parameter_error("slice", "The bounds do not fit.".to_string());
+            assert!(error.is_instance_of::<PyValueError>(py));
+            assert_eq!(
+                error.to_string(),
+                "ValueError: The primitive `slice` received invalid input. The bounds do not fit."
+            );
+        });
+    }
+
+    /// The `create_input_count_error` function creates a `ValueError` that contains both counts.
+    #[test]
+    fn input_count_error_contains_both_counts() {
+        Python::initialize();
+        Python::attach(|py| {
+            let error = create_input_count_error(2, 3);
+            assert!(error.is_instance_of::<PyValueError>(py));
+            assert!(error.to_string().contains("expects 2 inputs"));
+            assert!(error.to_string().contains("equation has 3"));
+        });
+    }
+
+    /// The `copy_to_standard_layout` function copies a transposed view to the row-major layout.
+    #[test]
+    fn copy_to_standard_layout_copies_a_transposed_view() {
+        let array = array![[1, 2, 3], [4, 5, 6]].into_dyn();
+        let copy = copy_to_standard_layout(array.t());
+        assert!(copy.is_standard_layout());
+        assert_eq!(copy.iter().copied().collect::<Vec<_>>(), [1, 4, 2, 5, 3, 6]);
+    }
+
+    /// The `copy_to_standard_layout` function copies a reversed view of an empty array.
+    #[test]
+    fn copy_to_standard_layout_copies_an_empty_view() {
+        let array = ndarray::ArrayD::<f32>::zeros(ndarray::IxDyn(&[0, 3]));
+        let copy = copy_to_standard_layout(array.t());
+        assert_eq!(copy.shape(), [3, 0]);
     }
 }
