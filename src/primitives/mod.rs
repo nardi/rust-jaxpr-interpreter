@@ -55,7 +55,7 @@ pub use binary::BinaryOperation;
 pub use callback::Callback;
 pub use clamp::Clamp;
 pub use condensed::{Hessenberg, Tridiagonal, TridiagonalSolve};
-pub use construction::{Concatenate, Iota, Pad};
+pub use construction::{Concatenate, Iota, Pad, Stack};
 pub use control_flow::{Cond, Scan, While};
 pub use conversion::{BitcastConvertType, ConvertElementType};
 pub use convolution::Convolution;
@@ -132,6 +132,7 @@ pub enum Primitive {
     DynamicSlice(DynamicSlice),
     DynamicUpdateSlice(DynamicUpdateSlice),
     Concatenate(Concatenate),
+    Stack(Stack),
     Pad(Pad),
     Iota(Iota),
     SelectN(SelectN),
@@ -232,6 +233,7 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         "dynamic_slice" => Ok(Primitive::DynamicSlice(DynamicSlice::parse(parameters)?)),
         "dynamic_update_slice" => Ok(Primitive::DynamicUpdateSlice(DynamicUpdateSlice)),
         "concatenate" => Ok(Primitive::Concatenate(Concatenate::parse(parameters)?)),
+        "stack" => Ok(Primitive::Stack(Stack::parse(parameters)?)),
         "pad" => Ok(Primitive::Pad(Pad::parse(parameters)?)),
         "iota" => Ok(Primitive::Iota(Iota::parse(parameters)?)),
         "threefry2x32" => Ok(Primitive::Threefry2x32(Threefry2x32)),
@@ -296,6 +298,7 @@ impl Primitive {
             | Primitive::DynamicSlice(_)
             | Primitive::DynamicUpdateSlice(_)
             | Primitive::Concatenate(_)
+            | Primitive::Stack(_)
             | Primitive::Pad(_)
             | Primitive::Iota(_)
             | Primitive::SelectN(_)
@@ -483,6 +486,7 @@ impl Primitive {
             Primitive::DynamicSlice(slice) => Ok(vec![slice.evaluate(inputs)?]),
             Primitive::DynamicUpdateSlice(update) => Ok(vec![update.evaluate(inputs)?]),
             Primitive::Concatenate(concatenate) => Ok(vec![concatenate.evaluate(inputs)?]),
+            Primitive::Stack(stack) => Ok(vec![stack.evaluate(inputs)?]),
             Primitive::Pad(pad) => Ok(vec![pad.evaluate(inputs)?]),
             Primitive::Iota(iota) => {
                 if !inputs.is_empty() {

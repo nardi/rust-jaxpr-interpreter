@@ -1,4 +1,4 @@
-"""Tests for the `concatenate`, `pad` and `iota` primitives, compared against
+"""Tests for the `concatenate`, `stack`, `pad` and `iota` primitives, compared against
 `jax.core.eval_jaxpr`."""
 
 import jax
@@ -39,6 +39,21 @@ def test_concatenate(axis, shapes, dtype, assert_matches_jax):
 
     def f(*operands):
         return jnp.concatenate(operands, axis=axis)
+
+    assert_matches_jax(f, *arrays, exact=True, enable_x64=True)
+
+
+@pytest.mark.parametrize("dtype", CONSTRUCTION_DTYPES)
+@pytest.mark.parametrize(
+    "axis, shape",
+    [(0, (3,)), (1, (3,)), (-1, (2, 3)), (1, (2, 3)), (0, ()), (0, (0, 2))],
+)
+def test_stack(axis, shape, dtype, assert_matches_jax):
+    """The `stack` primitive matches JAX for several axes, scalars and empty operands."""
+    arrays = [_values(dtype, shape) for _ in range(3)]
+
+    def f(*operands):
+        return jnp.stack(operands, axis=axis)
 
     assert_matches_jax(f, *arrays, exact=True, enable_x64=True)
 

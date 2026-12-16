@@ -48,6 +48,50 @@ impl Concatenate {
     }
 }
 
+/// The `stack` primitive, which joins arrays of the same shape along a new axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stack {
+    /// The position of the new axis in the result. A negative position counts from the end.
+    pub axis: i64,
+}
+
+impl Stack {
+    /// Read the `axis` parameter.
+    pub fn parse(parameters: &Bound<'_, PyDict>) -> PyResult<Self> {
+        Ok(Stack {
+            axis: parse_parameter(parameters, "axis")?,
+        })
+    }
+
+    /// Join the inputs along the new axis. All inputs must have the same shape and dtype.
+    pub fn evaluate<'r>(self, inputs: &[DynValue]) -> PyResult<DynValue<'r>> {
+        let Some(first) = inputs.first() else {
+            return Err(invalid_parameter(
+                "stack",
+                "The primitive needs at least one operand.".to_string(),
+            ));
+        };
+        // The result has one more axis than the operands, so its rank decides the valid range.
+        let result_rank = first.shape().len() as i64 + 1;
+        if self.axis < -result_rank || self.axis >= result_rank {
+            return Err(invalid_parameter(
+                "stack",
+                format!("The axis {} is not an axis of the result.", self.axis),
+            ));
+        }
+        let axis = self.axis.rem_euclid(result_rank) as usize;
+        dispatch_all_same_dtype!(inputs, |arrays| {
+            let views: Vec<_> = arrays.iter().map(|array| array.view()).collect();
+            ndarray::stack(Axis(axis), &views).map_err(|error| {
+                invalid_parameter(
+                    "stack",
+                    format!("The operands do not have the same shape: {error}."),
+                )
+            })
+        })
+    }
+}
+
 /// The `pad` primitive, which adds elements with a constant value around and between the elements
 /// of an array.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,6 +334,39 @@ mod tests {
         assert_error::<PyTypeError>(
             Concatenate { dimension: 0 }.evaluate(&[vector(&[1.0]), integers]),
         );
+    }
+
+    /// The `stack` primitive creates a new axis at a positive or a negative position.
+    #[test]
+    fn stack_creates_a_new_axis() {
+        let operands = [vector(&[1.0, 2.0]), vector(&[3.0, 4.0])];
+        let first = Stack { axis: 0 }.evaluate(&operands).unwrap();
+        assert_value_eq!(first, F32, array![[1.0f32, 2.0], [3.0, 4.0]].into_dyn());
+        let last = Stack { axis: -1 }.evaluate(&operands).unwrap();
+        assert_value_eq!(last, F32, array![[1.0f32, 3.0], [2.0, 4.0]].into_dyn());
+        let scalars = Stack { axis: 0 }
+            .evaluate(&[scalar(1.0), scalar(2.0)])
+            .unwrap();
+        assert_value_eq!(scalars, F32, array![1.0f32, 2.0].into_dyn());
+    }
+
+    /// The `stack` primitive raises a `ValueError` for no operands, for an axis outside the
+    /// result and for operands with different shapes.
+    #[test]
+    fn stack_rejects_invalid_input() {
+        assert_error::<PyValueError>(Stack { axis: 0 }.evaluate(&[]));
+        assert_error::<PyValueError>(Stack { axis: 2 }.evaluate(&[vector(&[1.0])]));
+        assert_error::<PyValueError>(Stack { axis: -3 }.evaluate(&[vector(&[1.0])]));
+        assert_error::<PyValueError>(
+            Stack { axis: 0 }.evaluate(&[vector(&[1.0]), vector(&[1.0, 2.0])]),
+        );
+    }
+
+    /// The `stack` primitive raises a `TypeError` for operands with different dtypes.
+    #[test]
+    fn stack_rejects_mixed_dtypes() {
+        let integers = DynValue::I32(array![1].into_dyn().into());
+        assert_error::<PyTypeError>(Stack { axis: 0 }.evaluate(&[vector(&[1.0]), integers]));
     }
 
     /// The `pad` primitive adds, removes and interleaves elements.

@@ -153,7 +153,7 @@ arrays.
   the IEEE 754 total order.
 - The `reduce_precision` primitive, for `float32` and `float64`.
 - Shape primitives: `broadcast_in_dim`, `reshape`, `squeeze`, `transpose`, `rev`,
-  `tile`, `concatenate` and `pad`, with negative and interior padding.
+  `tile`, `concatenate`, `stack` and `pad`, with negative and interior padding.
 - Slicing primitives: `slice` with strides, `split`, `dynamic_slice` and
   `dynamic_update_slice`. The dynamic primitives clamp the start indices, so that the
   part is inside the operand. The `iota` primitive creates arrays of indices.
