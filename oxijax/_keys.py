@@ -15,12 +15,8 @@ import jax.numpy as jnp
 import numpy as np
 from jax import lax
 from jax._src import core
+from jax._src.random import prng
 from jax.extend.core import ClosedJaxpr, JaxprEqn
-
-try:
-    from jax._src.random import prng
-except ImportError:
-    from jax._src import prng
 
 __all__ = ["KEY_LOWERED_PRIMITIVES", "is_key_dtype", "lower_key_equation"]
 

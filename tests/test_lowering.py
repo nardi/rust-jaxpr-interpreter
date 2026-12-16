@@ -5,8 +5,6 @@ outside `ojx.jit`. The transformation outside receives tracers, so `ojx.jit` del
 `jax.jit` there.
 """
 
-import types
-
 import equinox as eqx
 import equinox.internal as eqxi
 import jax
@@ -16,7 +14,7 @@ import numpy as np
 import pytest
 
 import oxijax as ojx
-from oxijax._lowering import lower_equation, split_bind_parameters
+from oxijax._lowering import lower_equation
 
 
 def _unvmap_any(x):
@@ -189,19 +187,3 @@ def test_primitive_that_cannot_be_traced_keeps_the_unsupported_error():
     with pytest.raises(NotImplementedError, match="`untraceable_example`") as error:
         ojx.eval_jaxpr(jaxpr.jaxpr, jaxpr.consts, np.ones(3))
     assert error.value.__cause__ is not None
-
-
-def test_bind_parameters_of_an_equation_are_split():
-    """`split_bind_parameters` returns no subfunctions and the parameters of a plain primitive."""
-    jaxpr = jax.make_jaxpr(jnp.sin)(jnp.ones(3))
-    (equation,) = jaxpr.jaxpr.eqns
-    subfunctions, bind_parameters = split_bind_parameters(equation)
-    assert subfunctions == []
-    assert bind_parameters == dict(equation.params)
-
-
-def test_bind_parameters_without_subfunctions_are_split():
-    """Versions of JAX that return only the parameters from `get_bind_params` are supported."""
-    primitive = types.SimpleNamespace(get_bind_params=dict)
-    equation = types.SimpleNamespace(primitive=primitive, params={"axis": 0})
-    assert split_bind_parameters(equation) == ([], {"axis": 0})

@@ -35,14 +35,13 @@ pip install "oxijax[equinox] @ git+https://github.com/nardi/rust-jaxpr-interpret
 ```
 
 To run primitives that oxijax does not implement, also install `cyxla` and its CPU
-plugin. The `cyxla` package declares `jax>=0.10`, so install it without its
-dependencies:
+plugin:
 
 ```bash
-pip install --no-deps cyxla cyxla-pjrt-cpu
+pip install cyxla cyxla-pjrt-cpu
 ```
 
-oxijax needs JAX 0.9 and Python 3.11 or later.
+oxijax needs JAX 0.10 and Python 3.11 or later.
 
 ## Usage
 
