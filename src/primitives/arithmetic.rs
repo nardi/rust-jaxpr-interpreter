@@ -226,7 +226,7 @@ implement_float_next_after!(f32, f64);
 mod tests {
     //! Tests for the elementwise arithmetic functions.
 
-    use super::*;
+    use super::{XlaArithmetic, XlaNextAfter, XlaShift};
 
     /// The traits `XlaArithmetic`, `XlaShift` and `XlaNextAfter` are usable as bounds of generic
     /// code, and one trait applies to all dtypes that it names.

@@ -618,10 +618,17 @@ fn gather_selected<T: Float>(
 mod tests {
     //! Tests for the windowed primitives.
 
-    use super::*;
+    use super::{
+        AxisPositions, ReduceWindow, SelectAndGatherAdd, SelectAndScatterAdd, SelectComparison,
+        WindowGeometry, WindowOperation, WindowPlan,
+    };
+    use crate::dtype::DynValue;
     use crate::dtype::assert_value_eq;
+    use ndarray::IxDyn;
     use ndarray::{ArrayD, array};
     use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
+    use pyo3::prelude::{PyAnyMethods, PyDictMethods, Python};
+    use pyo3::types::PyDict;
 
     /// Create a geometry with a window of two elements on each axis and no padding.
     fn simple_geometry(rank: usize) -> WindowGeometry {

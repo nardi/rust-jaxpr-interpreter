@@ -380,7 +380,9 @@ impl BitcastConvertType {
 mod tests {
     //! Tests for the `convert_element_type` and `bitcast_convert_type` primitives.
 
-    use super::*;
+    use super::{
+        BitcastConvertType, Complex, ConvertElementType, DType, DynValue, derive_bitcast_shape,
+    };
     use crate::dtype::assert_value_eq;
     use ndarray::array;
     use pyo3::Python;

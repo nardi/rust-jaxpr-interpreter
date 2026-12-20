@@ -73,8 +73,11 @@ impl NativeJaxpr {
 mod tests {
     //! Tests for `NativeJaxpr`, which use a Jaxpr that is built directly in Rust.
 
-    use super::*;
+    use super::NativeJaxpr;
+    use crate::jaxpr::ClosedJaxpr;
     use crate::jaxpr::{Atom, Jaxpr};
+    use pyo3::prelude::{PyAnyMethods, PyListMethods, Python};
+    use pyo3::types::PyTuple;
 
     /// Create a `NativeJaxpr` for a Jaxpr without equations, which returns its constant.
     fn create_constant_jaxpr() -> NativeJaxpr {

@@ -717,7 +717,7 @@ impl VectorizableFloat for f64 {
 mod tests {
     //! Tests for the vectorized math functions.
 
-    use super::*;
+    use super::{F32_TRIGONOMETRIC_LIMIT, F64_TRIGONOMETRIC_LIMIT, VectorizableFloat};
 
     /// `VectorizableFloat` is a bound for generic code, which calls the functions of both float
     /// types in the same way.

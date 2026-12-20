@@ -185,7 +185,7 @@ fn select_elementwise<T: Copy>(
 mod tests {
     //! Tests for the `select_n` primitive.
 
-    use super::*;
+    use super::{DynValue, PyTypeError, PyValueError, SelectN};
     use crate::dtype::assert_value_eq;
     use ndarray::array;
     use pyo3::Python;

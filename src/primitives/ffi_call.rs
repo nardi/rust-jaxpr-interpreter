@@ -665,7 +665,14 @@ mod tests {
     use ndarray::{arr1, arr2};
     use pyo3::ffi::c_str;
 
-    use super::*;
+    use super::{
+        ATTRIBUTE_TYPE_ARRAY, ATTRIBUTE_TYPE_SCALAR, ATTRIBUTE_TYPE_STRING, AbstractValue, Array,
+        ArrayD, AttributeValue, Attributes, Attrs, BUFFER_ALIGNMENT, Buffer, ByteSpan, CallFrame,
+        DType, DynValue, ERROR_CODE_INVALID_ARGUMENT, Error, FfiCall, IxDyn, PyAnyMethods,
+        PyCapsule, PyErr, PyTypeError, PyValueError, Python, Scalar, allocate_with_layout, c_int,
+        c_void, create_with_layout, has_layout, is_permutation, null_mut, parse_attribute,
+        parse_attributes, read_array_strides, read_data_pointer, with_dtypes, xla_data_type,
+    };
     use crate::dtype::assert_value_eq;
     use crate::xla_ffi::{ERROR_CODE_INTERNAL, ERROR_CODE_UNIMPLEMENTED};
 

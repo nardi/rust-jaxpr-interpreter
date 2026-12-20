@@ -332,7 +332,11 @@ mod tests {
     //! ordinary iterator. A transposed array and an array of a different shape cover the paths
     //! where a loop does not apply.
 
-    use super::*;
+    use super::{
+        SUM_BLOCK_SIZE, fold_elements, map_elements, map_elements_with_fallback, sum_blocks,
+        zip_elements,
+    };
+    use ndarray::CowArray;
     use ndarray::array;
 
     /// The `map_elements` function applies the function to each element of an array.

@@ -705,7 +705,11 @@ pub(crate) use assert_value_eq;
 mod tests {
     //! Tests for `DType`, `DynValue` and the conversions between dtypes.
 
-    use super::*;
+    use super::{
+        ArrayD, CowArray, DType, DynValue, IntoPyObject, IxDyn, PyAnyMethods, PyTypeError,
+        PyValueError, Python, broadcast_shapes, broadcast_zip, create_unsupported_dtype_error,
+        create_unsupported_dtypes_error,
+    };
     use ndarray::{arr0, array};
 
     /// The item size of a dtype is the size in bytes of its element type.

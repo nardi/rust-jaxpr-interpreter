@@ -195,7 +195,10 @@ fn accumulate<T: Copy>(
 mod tests {
     //! Tests for the cumulative primitives.
 
-    use super::*;
+    use super::{
+        Bound, Cumulative, CumulativeOperation, DynValue, PyDict, PyDictMethods, Python,
+        add_exponentials,
+    };
     use crate::dtype::assert_value_eq;
     use ndarray::array;
     use pyo3::exceptions::PyTypeError;

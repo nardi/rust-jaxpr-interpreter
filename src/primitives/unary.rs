@@ -537,7 +537,7 @@ fn evaluate_integer_pow<'r>(exponent: i32, value: &DynValue) -> PyResult<DynValu
 /// Return `1` for a positive float, `-1` for a negative float, and the input itself otherwise.
 ///
 /// The input itself is a zero with its sign or a NaN, so the result keeps both.
-fn evaluate_float_sign<T: Float>(element: T) -> T {
+pub(crate) fn evaluate_float_sign<T: Float>(element: T) -> T {
     if element > T::zero() {
         T::one()
     } else if element < T::zero() {
@@ -702,10 +702,18 @@ fn evaluate_digamma_asymptotic(element: f64) -> f64 {
 mod tests {
     //! Tests for the elementwise primitives with one operand.
 
-    use super::*;
+    use super::{
+        RoundingMethod, UnaryOperation, evaluate_digamma, evaluate_erf_inv, evaluate_float_sign,
+        refine_erf_inv,
+    };
     use crate::dtype::assert_value_eq;
+    use crate::dtype::{DType, DynValue};
     use ndarray::array;
+    use num_complex::Complex;
     use pyo3::exceptions::PyTypeError;
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::{PyDictMethods, Python};
+    use pyo3::types::PyDict;
 
     /// The `integer_pow` operation raises each `int32` element to the exponent.
     #[test]

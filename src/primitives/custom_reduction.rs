@@ -245,11 +245,15 @@ impl CustomWindowReduction {
 mod tests {
     //! Tests for the `reduce` and `reduce_window` primitives.
 
-    use super::*;
+    use super::{CustomReduction, CustomWindowReduction};
     use crate::dtype::DType;
+    use crate::dtype::DynValue;
+    use crate::jaxpr::ClosedJaxpr;
     use crate::jaxpr::{AbstractValue, InputVariable, Jaxpr};
+    use crate::primitives::window::WindowGeometry;
     use ndarray::{ArrayD, IxDyn};
     use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::Python;
 
     /// Create a closed Jaxpr that expects one `float32` argument and returns nothing, so that it
     /// fails when it receives the two arguments of a combination.

@@ -557,10 +557,19 @@ pub(super) fn create_input_count_error(expected_count: usize, actual_count: usiz
 mod tests {
     //! Tests for the parsing of primitives and the helpers that the primitives share.
 
-    use super::*;
+    use super::{
+        BinaryOperation, BitcastConvertType, Clamp, ConvertElementType, DotGeneral,
+        HouseholderProduct, Iota, Primitive, Sort, Split, TopK, TriangularSolve, TridiagonalSolve,
+        UnaryOperation, copy_to_standard_layout, create_input_count_error,
+        create_invalid_parameter_error, parse_primitive,
+    };
     use crate::dtype::DType;
+    use crate::dtype::DynValue;
     use crate::dtype::assert_value_eq;
     use ndarray::array;
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::{PyDictMethods, Python};
+    use pyo3::types::PyDict;
 
     /// A primitive with two operands raises a `ValueError` if the equation has another count.
     #[test]

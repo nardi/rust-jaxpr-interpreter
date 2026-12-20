@@ -109,7 +109,7 @@ pub fn hash_pairs(
 mod tests {
     //! Tests for the Threefry-2x32 hash.
 
-    use super::*;
+    use super::{hash_pair, hash_pairs};
 
     /// The hash matches the known answers of the Threefry-2x32 reference implementation.
     #[test]

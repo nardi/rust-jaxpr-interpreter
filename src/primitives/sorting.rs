@@ -533,7 +533,9 @@ fn select_largest<T: Sortable>(
 mod tests {
     //! Tests for the `sort` and `top_k` primitives.
 
-    use super::*;
+    use super::{
+        DynValue, Ordering, PyDict, PyDictMethods, PyResult, Python, RadixKey, Sort, Sortable, TopK,
+    };
     use crate::dtype::assert_value_eq;
     use ndarray::array;
     use pyo3::exceptions::PyValueError;

@@ -71,8 +71,9 @@ mod tests {
 
     use ndarray::{ArrayD, CowArray, IxDyn};
 
-    use super::*;
+    use super::{AbstractValue, Atom, ClosedJaxpr, Equation, InputVariable, Jaxpr, VariableIndex};
     use crate::dtype::DType;
+    use crate::dtype::DynValue;
     use crate::primitives::Primitive;
 
     /// Create an input variable with the given slot and a scalar `float32` declaration.

@@ -356,7 +356,7 @@ use evaluate_pow_with_integer_exponent;
 mod tests {
     //! Tests for the elementwise primitives with two operands.
 
-    use super::*;
+    use super::{BinaryOperation, DynValue, select_maximum, select_minimum};
     use crate::dtype::assert_value_eq;
     use ndarray::array;
     use pyo3::Python;

@@ -579,7 +579,16 @@ mod tests {
     use std::ffi::CStr;
     use std::sync::mpsc;
 
-    use super::*;
+    use super::{
+        API, API_MAJOR_VERSION, API_MINOR_VERSION, ATTRIBUTE_TYPE_ARRAY, ATTRIBUTE_TYPE_DICTIONARY,
+        ATTRIBUTE_TYPE_SCALAR, ATTRIBUTE_TYPE_STRING, Api, ApiVersion, Args, Array, Attrs,
+        BUFFER_TYPE, Buffer, ByteSpan, CallFrame, DeviceMemoryAllocateArgs, DeviceMemoryFreeArgs,
+        DeviceOrdinalGetArgs, ERROR_CODE_INTERNAL, ERROR_CODE_INVALID_ARGUMENT,
+        ERROR_CODE_UNIMPLEMENTED, EXECUTION_STAGE_EXECUTE, Error, ErrorCreateArgs,
+        ErrorDestroyArgs, ErrorGetMessageArgs, ExtensionBase, Handler, MINIMUM_ALIGNMENT, Rets,
+        RunIdGetArgs, Scalar, ThreadPoolNumThreadsArgs, ThreadPoolScheduleArgs, TypeId,
+        TypeRegisterArgs, c_int, c_void, null, null_mut,
+    };
 
     /// Return the message of an error and destroy the error.
     fn consume_message(error: *mut Error) -> (c_int, String) {

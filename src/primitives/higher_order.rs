@@ -146,8 +146,11 @@ impl PlatformIndex {
 mod tests {
     //! Tests for the primitives that call a nested Jaxpr once.
 
-    use super::*;
+    use super::{Call, CustomLinearSolve, PlatformIndex};
+    use crate::jaxpr::ClosedJaxpr;
     use crate::jaxpr::Jaxpr;
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::Python;
 
     /// A `Call` evaluates its nested Jaxpr, and `PlatformIndex` selects the entry for the CPU.
     #[test]

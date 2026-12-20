@@ -201,10 +201,14 @@ mod tests {
     use ndarray::{ArrayD, CowArray, IxDyn};
     use pyo3::{PyErr, Python, exceptions::PyKeyError};
 
-    use super::*;
+    use super::{evaluate_jaxpr, find_last_reads};
+    use crate::dtype::DynValue;
     use crate::dtype::{DType, assert_value_eq};
     use crate::jaxpr::{AbstractValue, Equation, Jaxpr};
+    use crate::jaxpr::{Atom, ClosedJaxpr, InputVariable, VariableIndex};
     use crate::primitives::{BinaryOperation, Primitive};
+    use pyo3::PyResult;
+    use pyo3::exceptions::{PyTypeError, PyValueError};
 
     /// Create an owned `float32` value with the given elements, as a vector.
     fn create_vector<'a>(elements: &[f32]) -> DynValue<'a> {

@@ -360,7 +360,12 @@ mod tests {
 
     use pyo3::{ffi::c_str, types::PyModule};
 
-    use super::*;
+    use super::{
+        Atom, Bound, DType, PyAny, PyDict, PyDictMethods, PyModuleMethods, PyTypeError,
+        PyValueError, Python, involves_keys, parse_abstract_value, parse_closed_jaxpr,
+        parse_closed_jaxpr_parameter, parse_constants, parse_jaxpr, parse_owned_value,
+        parse_parameter,
+    };
 
     /// Python code that creates objects with the attributes of the JAX Jaxpr types.
     ///

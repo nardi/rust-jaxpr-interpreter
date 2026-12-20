@@ -29,7 +29,7 @@ const MAXIMUM_ARGUMENTS: usize = 8;
 
 /// The structure `ProgramSpec` of the `cyxla` runtime, which describes a compiled program.
 #[repr(C)]
-struct ProgramSpec {
+pub(crate) struct ProgramSpec {
     /// The address of the loaded executable in the plugin.
     handle: *mut c_void,
     /// The number of inputs.
@@ -42,7 +42,7 @@ struct ProgramSpec {
 
 /// The structure `Input` of the `cyxla` runtime, which describes one input array.
 #[repr(C)]
-struct Input {
+pub(crate) struct Input {
     /// The address of the first element.
     host: *mut c_void,
     /// A buffer of the plugin that shares the memory of the array, or null to copy the array.
@@ -54,7 +54,7 @@ struct Input {
 }
 
 /// The type of the function `execute` of the `cyxla` runtime. It returns 0 on success.
-type ExecuteFunction =
+pub(crate) type ExecuteFunction =
     unsafe extern "C" fn(*mut ProgramSpec, *mut Input, *mut *mut c_void, c_int) -> c_int;
 
 /// The lock that a thread holds while it calls the `cyxla` runtime.
@@ -248,8 +248,13 @@ mod tests {
     use ndarray::{arr1, arr2};
     use pyo3::{ffi::c_str, types::PyModule};
 
-    use super::*;
-    use crate::dtype::{DType, assert_value_eq};
+    use super::{ExecuteFunction, Input, ProgramSpec, XlaCall};
+    use crate::dtype::{DType, DynValue, assert_value_eq};
+    use crate::jaxpr::AbstractValue;
+    use pyo3::exceptions::PyRuntimeError;
+    use pyo3::prelude::{Bound, PyAny, PyAnyMethods, PyErr, Python};
+    use pyo3::types::PyCapsule;
+    use std::ffi::{c_int, c_void};
 
     thread_local! {
         /// The lines that the last call of a replacement function recorded.
