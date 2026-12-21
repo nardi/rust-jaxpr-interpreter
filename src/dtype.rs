@@ -459,6 +459,11 @@ macro_rules! dispatch_all {
     };
 }
 
+/// Evaluate an expression on the arrays inside a slice of `DynValue`s that all have the same dtype.
+/// The result is a `DynValue` of that dtype.
+///
+/// The body receives a `Vec` of references to the arrays, in the order of the slice. An empty
+/// slice raises `ValueError`, and a slice with mixed dtypes raises `TypeError`.
 macro_rules! dispatch_all_same_dtype {
     ($values:expr, |$arrays:ident| $body:expr) => {
         $crate::dtype::dispatch_all_same_dtype!(
