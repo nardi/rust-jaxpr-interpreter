@@ -38,6 +38,7 @@ mod sorting;
 mod special;
 mod spectral;
 mod triangular;
+mod tridiagonal_solve;
 mod unary;
 mod window;
 mod xla_call;
@@ -79,6 +80,7 @@ pub use sorting::{Sort, TopK};
 pub use special::RegularizedIncompleteBeta;
 pub use spectral::{Eigh, Svd};
 pub use triangular::{Cholesky, TriangularSolve};
+pub use tridiagonal_solve::TridiagonalSolve;
 pub use unary::UnaryOperation;
 pub use window::{ReduceWindow, SelectAndGatherAdd, SelectAndScatterAdd};
 pub use xla_call::XlaCall;
@@ -107,6 +109,7 @@ pub enum Primitive {
     HouseholderProduct(HouseholderProduct),
     Eigh(Eigh),
     Svd(Svd),
+    TridiagonalSolve(TridiagonalSolve),
     LuPivotsToPermutation(LuPivotsToPermutation),
     TriangularSolve(TriangularSolve),
     Gather(Gather),
@@ -190,6 +193,7 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         "householder_product" => Ok(Primitive::HouseholderProduct(HouseholderProduct)),
         "eigh" => Eigh::parse(parameters).map(Primitive::Eigh),
         "svd" => Svd::parse(parameters).map(Primitive::Svd),
+        "tridiagonal_solve" => Ok(Primitive::TridiagonalSolve(TridiagonalSolve)),
         "lu" => Ok(Primitive::Lu(Lu)),
         "lu_pivots_to_permutation" => {
             LuPivotsToPermutation::parse(parameters).map(Primitive::LuPivotsToPermutation)
@@ -269,6 +273,7 @@ impl Primitive {
             | Primitive::SelectAndGatherAdd(_)
             | Primitive::Fft(_)
             | Primitive::Cholesky(_)
+            | Primitive::TridiagonalSolve(_)
             | Primitive::HouseholderProduct(_)
             | Primitive::LuPivotsToPermutation(_)
             | Primitive::TriangularSolve(_)
@@ -417,6 +422,12 @@ impl Primitive {
             Primitive::Qr(qr) => qr.evaluate(read_single_input(inputs)?),
             Primitive::Eigh(eigh) => eigh.evaluate(read_single_input(inputs)?),
             Primitive::Svd(svd) => svd.evaluate(read_single_input(inputs)?),
+            Primitive::TridiagonalSolve(solve) => {
+                let [lower, diagonal, upper, right_hand_side] = inputs else {
+                    return Err(create_input_count_error(4, inputs.len()));
+                };
+                solve.evaluate(lower, diagonal, upper, right_hand_side)
+            }
             Primitive::HouseholderProduct(product) => {
                 let [reflections, factors] = inputs else {
                     return Err(create_input_count_error(2, inputs.len()));
@@ -569,6 +580,7 @@ mod tests {
                 right_batch: Box::new([]),
                 preferred_element_type: None,
             }),
+            Primitive::TridiagonalSolve(TridiagonalSolve),
         ];
         let value = DynValue::F64(array![[1.0f64]].into_dyn().into());
         for primitive in primitives {

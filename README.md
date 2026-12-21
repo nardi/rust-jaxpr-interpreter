@@ -171,10 +171,14 @@ arrays.
   parameter. The products of `float32` and `float64` matrices use
   [faer](https://github.com/sarah-quinones/faer-rs).
 - Linear algebra primitives for `float32` and `float64`: `cholesky`, `triangular_solve`,
-  `lu`, `lu_pivots_to_permutation`, `qr`, `householder_product`, `eigh` and `svd`. They
-  treat the last two dimensions as a matrix and the other dimensions as batch
-  dimensions. The `eigh` and `svd` primitives do not support the parameters
-  `subset_by_index` and `algorithm`. The `qr` primitive does not support pivoting.
+  `lu`, `lu_pivots_to_permutation`, `qr`, `householder_product`, `eigh`, `svd` and
+  `tridiagonal_solve`. The last two dimensions of an operand are the dimensions of a
+  matrix, and the other dimensions are batch dimensions. The `eigh` and `svd` primitives
+  do not support the parameters `subset_by_index` and `algorithm`. The `qr` primitive
+  does not support pivoting.
+
+  The primitives `eig`, `schur`, `hessenberg` and `tridiagonal` have no native
+  implementation and run with the XLA fallback.
 - The `custom_linear_solve` primitive, which evaluates only its solver, and the
   `platform_index` primitive, which selects the branch for the CPU.
 - Higher-order primitives that evaluate another Jaxpr: `jit`, `closed_call`, `remat2`,
@@ -211,8 +215,8 @@ arrays.
   stores the compiled programs in `~/.cache/cyxla`, so a later process does not compile
   the same equation again.
 
-  The tests check `bcoo_sort_indices`, `bcoo_transpose`, a QR
-  decomposition with pivoting and a Schur decomposition with `select_callable`.
+  The tests check `bcoo_sort_indices`, `bcoo_transpose`, a QR decomposition with
+  pivoting and the primitives `eig`, `schur`, `hessenberg` and `tridiagonal`.
 - Random numbers with the Threefry-2x32 generator, for typed keys from `jax.random.key`
   and legacy keys from `jax.random.PRNGKey`. The primitives are `random_seed`,
   `random_split`, `random_fold_in`, `random_bits`, `random_wrap`, `random_unwrap`,
@@ -290,6 +294,7 @@ arrays.
   results. The products `Q R`, `U S V^T` and `V diag(w) V^T` are equal up to rounding
   errors. The `cholesky` primitive returns NaN for a matrix that is not positive
   definite, like XLA does.
+- The `tridiagonal_solve` results equal the JAX results up to rounding errors.
 - A cached call of an Optimistix `Newton` solver takes more than 20 times as long as
   with `jax.jit`. The interpreter evaluates each equation of the solver loop separately.
   The first call is about three times faster than the first call of `jax.jit`, because
