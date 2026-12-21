@@ -202,30 +202,35 @@ impl BinaryOperation {
 /// Return the larger value of two floating point numbers, or NaN when either is NaN, as the JAX
 /// `max` primitive does. Zeros of different sign are equal, and `max` returns the positive zero.
 pub(super) fn select_maximum<T: Float>(left: T, right: T) -> T {
-    if left > right {
+    // The expression uses selects and no branches, so the compiler can vectorize loops over it.
+    let larger = if left > right { left } else { right };
+    // Equal values differ only in the sign of a zero, so the positive zero is chosen.
+    let larger = if left == right && left.is_sign_positive() {
         left
-    } else if left < right {
-        right
-    } else if left == right {
-        // Equal values differ only in the sign of a zero, so the positive zero is chosen.
-        if left.is_sign_negative() { right } else { left }
     } else {
+        larger
+    };
+    if left.is_nan() || right.is_nan() {
         T::nan()
+    } else {
+        larger
     }
 }
 
 /// Return the smaller value of two floating point numbers, or NaN when either is NaN, as the JAX
 /// `min` primitive does. Zeros of different sign are equal, and `min` returns the negative zero.
 pub(super) fn select_minimum<T: Float>(left: T, right: T) -> T {
-    if left < right {
+    let smaller = if left < right { left } else { right };
+    // Equal values differ only in the sign of a zero, so the negative zero is chosen.
+    let smaller = if left == right && left.is_sign_negative() {
         left
-    } else if left > right {
-        right
-    } else if left == right {
-        // Equal values differ only in the sign of a zero, so the negative zero is chosen.
-        if left.is_sign_positive() { right } else { left }
     } else {
+        smaller
+    };
+    if left.is_nan() || right.is_nan() {
         T::nan()
+    } else {
+        smaller
     }
 }
 

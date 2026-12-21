@@ -122,6 +122,35 @@ def measure_shape_primitives() -> tuple[float, float]:
     return measure_median(lambda: oxijax_function(x), 5), measure_median(reshape_with_numpy, 5)
 
 
+def measure_reductions() -> tuple[float, float]:
+    """Time sums, maxima and an `argmax` along both axes of a 1024 by 1024 `float32`
+    matrix."""
+    x = np.random.default_rng(0).random((1024, 1024), dtype=np.float32)
+
+    def reduce_with_jax(x: jax.Array) -> tuple[jax.Array, ...]:
+        """Apply the reductions with JAX."""
+        return (
+            jnp.sum(x, axis=0),
+            jnp.sum(x, axis=1),
+            jnp.max(x, axis=0),
+            jnp.max(x, axis=1),
+            jnp.argmax(x, axis=1),
+        )
+
+    def reduce_with_numpy() -> tuple[np.ndarray, ...]:
+        """Apply the reductions with NumPy."""
+        return (
+            np.sum(x, axis=0),
+            np.sum(x, axis=1),
+            np.max(x, axis=0),
+            np.max(x, axis=1),
+            np.argmax(x, axis=1),
+        )
+
+    oxijax_function = ojx.jit(reduce_with_jax)
+    return measure_median(lambda: oxijax_function(x), 5), measure_median(reduce_with_numpy, 5)
+
+
 FIRST_CALL_SCRIPT = """
 import sys, time
 import numpy as np
@@ -175,6 +204,11 @@ TARGETS = (
         "Transpose, slice, concatenate and pad of 10^6 values, compared with NumPy",
         1.5,
         measure_shape_primitives,
+    ),
+    Target(
+        "Sums, maxima and argmax along both axes of 10^6 values, compared with NumPy",
+        3.5,
+        measure_reductions,
     ),
     Target("First call of 60 equations, compared with `jax.jit`", 0.2, measure_first_call),
 )

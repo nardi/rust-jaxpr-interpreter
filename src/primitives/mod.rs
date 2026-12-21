@@ -6,6 +6,7 @@
 //! rule to another Jaxpr, or compiles the primitive with XLA. If both fail, the parser raises
 //! `NotImplementedError` before any evaluation.
 
+mod arg_reduction;
 mod arithmetic;
 mod binary;
 mod clamp;
@@ -28,6 +29,7 @@ use pyo3::{
 
 use crate::dtype::DynValue;
 
+pub use arg_reduction::ArgReduction;
 pub use binary::BinaryOperation;
 pub use clamp::Clamp;
 pub use construction::{Concatenate, Iota, Pad, Stack};
@@ -49,6 +51,7 @@ pub enum Primitive {
     ConvertElementType(ConvertElementType),
     BitcastConvertType(BitcastConvertType),
     Reduction(Reduction),
+    ArgReduction(ArgReduction),
     BroadcastInDim(BroadcastInDim),
     Reshape(Reshape),
     Squeeze(Squeeze),
@@ -81,6 +84,9 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
     }
     if let Some(reduction) = Reduction::parse(name, parameters)? {
         return Ok(Primitive::Reduction(reduction));
+    }
+    if let Some(reduction) = ArgReduction::parse(name, parameters)? {
+        return Ok(Primitive::ArgReduction(reduction));
     }
     if let Some(identity) = Identity::parse(name) {
         return Ok(Primitive::Identity(identity));
@@ -131,6 +137,7 @@ impl Primitive {
             | Primitive::ConvertElementType(_)
             | Primitive::BitcastConvertType(_)
             | Primitive::Reduction(_)
+            | Primitive::ArgReduction(_)
             | Primitive::BroadcastInDim(_)
             | Primitive::Reshape(_)
             | Primitive::Squeeze(_)
@@ -176,6 +183,9 @@ impl Primitive {
                 Ok(vec![bitcast.evaluate(read_single_input(inputs)?)?])
             }
             Primitive::Reduction(reduction) => {
+                Ok(vec![reduction.evaluate(read_single_input(inputs)?)?])
+            }
+            Primitive::ArgReduction(reduction) => {
                 Ok(vec![reduction.evaluate(read_single_input(inputs)?)?])
             }
             Primitive::BroadcastInDim(broadcast) => {
