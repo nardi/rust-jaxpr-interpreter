@@ -5,8 +5,9 @@ traced Jaxpr on a flat list of array leaves. This module contains the steps that
 share.
 """
 
+from collections import OrderedDict
 from collections.abc import Hashable, Sequence
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 import jax
 import jax.core
@@ -15,6 +16,8 @@ import numpy as np
 from .interpreter import PreparedJaxpr
 
 __all__ = [
+    "MAXIMUM_CACHED_TRACES",
+    "TraceCache",
     "TracedComputation",
     "compute_signature",
     "contains_tracer",
@@ -34,20 +37,64 @@ def contains_tracer(leaves: Sequence[object]) -> bool:
 def compute_signature(leaves: Sequence[object]) -> tuple[Hashable, ...]:
     """Return a hashable key that identifies the trace for `leaves`.
 
-    The key contains the abstract value of each leaf, which is the dtype, the shape and
-    the weak type flag that JAX uses for tracing. The key also contains the
-    `jax_enable_x64` setting, because the setting changes the dtypes in the trace.
+    The key contains the abstract value of each leaf, which is the shape, the dtype and
+    the weak type flag that JAX uses for tracing. Two leaves with the same abstract value
+    have the same key, also if one is a NumPy array and the other is a JAX array. The key
+    also contains the `jax_enable_x64` setting, because the setting changes the dtypes in
+    the trace.
 
     Raises:
         TypeError: If a leaf is not a valid JAX type.
     """
-    abstract_values = tuple(
-        # A NumPy array never has a weak type, so its shape and dtype identify its
-        # abstract value. This is faster than `jax.typeof`.
-        (leaf.shape, leaf.dtype) if type(leaf) is np.ndarray else jax.typeof(leaf)
-        for leaf in leaves
-    )
-    return (bool(jax.config.jax_enable_x64), abstract_values)
+    abstract_values = []
+    for leaf in leaves:
+        if type(leaf) is np.ndarray:
+            # A NumPy array never has a weak type, so its shape and canonical dtype identify
+            # its abstract value. This is faster than `jax.typeof`.
+            abstract_values.append((leaf.shape, jax.dtypes.canonicalize_dtype(leaf.dtype), False))
+        else:
+            aval = jax.typeof(leaf)
+            abstract_values.append((aval.shape, aval.dtype, aval.weak_type))
+    return (bool(jax.config.jax_enable_x64), tuple(abstract_values))
+
+
+Value = TypeVar("Value")
+"""The type of the values in a `TraceCache`."""
+
+MAXIMUM_CACHED_TRACES = 256
+"""The number of traces that a `TraceCache` contains at most."""
+
+
+class TraceCache(Generic[Value]):
+    """Contains the most recently used values, with at most `MAXIMUM_CACHED_TRACES` entries.
+
+    Without a limit, a function that receives arrays of growing length would store a parsed Jaxpr
+    for each shape.
+    """
+
+    def __init__(self) -> None:
+        self._entries: OrderedDict[Hashable, Value] = OrderedDict()
+
+    def get(self, key: Hashable) -> Value | None:
+        """Return the value for `key` and mark it as recently used, or return `None`.
+
+        Raises:
+            TypeError: If `key` is not hashable.
+        """
+        value = self._entries.get(key)
+        if value is not None:
+            self._entries.move_to_end(key)
+        return value
+
+    def put(self, key: Hashable, value: Value) -> None:
+        """Store `value` for `key`. A full cache first removes its least recently used entry."""
+        self._entries[key] = value
+        if len(self._entries) > MAXIMUM_CACHED_TRACES:
+            self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        """Remove all entries."""
+        self._entries.clear()
 
 
 class TracedComputation:

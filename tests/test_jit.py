@@ -54,6 +54,20 @@ class TestBasicUse:
         jitted_double(np.ones(4, dtype=np.float32))
         assert trace_count == 3
 
+    def test_trace_reuse_between_numpy_and_jax_arrays(self) -> None:
+        """A NumPy array and a JAX array with the same abstract value share a trace."""
+        trace_count = 0
+
+        def double(x: jax.Array) -> jax.Array:
+            nonlocal trace_count
+            trace_count += 1
+            return x * 2
+
+        jitted_double = jit(double)
+        jitted_double(np.zeros(3, dtype=np.float32))
+        jitted_double(jnp.zeros(3, dtype=jnp.float32))
+        assert trace_count == 1
+
     def test_method(self) -> None:
         """A jitted function can be a method, with `self` as a static argument.
 

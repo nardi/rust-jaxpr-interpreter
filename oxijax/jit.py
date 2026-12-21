@@ -16,6 +16,7 @@ from typing import Any
 import jax
 
 from .tracing import (
+    TraceCache,
     TracedComputation,
     compute_signature,
     contains_tracer,
@@ -129,7 +130,7 @@ class JittedFunction:
         self._static_argnames = frozenset(static_argnames)
         # The type is `Any` because the class that `jax.jit` returns is private.
         self._jax_function = jax_function
-        self._cache: dict[Hashable, TracedComputation] = {}
+        self._cache: TraceCache[TracedComputation] = TraceCache()
         functools.update_wrapper(self, fun)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -185,7 +186,7 @@ class JittedFunction:
             # therefore in the order of the input variables in the trace.
             traced = self._jax_function.trace(*args, **kwargs)
             computation = create_traced_computation(traced)
-            self._cache[key] = computation
+            self._cache.put(key, computation)
         return computation.evaluate(leaves)
 
     def __get__(self, instance: object, owner: type | None = None) -> Any:

@@ -10,13 +10,14 @@ arbitrary pytrees.
 import functools
 import inspect
 import warnings
-from collections.abc import Callable, Hashable
+from collections.abc import Callable
 from typing import Any, Literal
 
 import jax
 
 from .jit import warn_about_ignored_arguments
 from .tracing import (
+    TraceCache,
     TracedComputation,
     compute_signature,
     contains_tracer,
@@ -72,7 +73,7 @@ class FilteredJittedFunction:
         self._dynamic_fun, self._static_fun = self._equinox.partition(fun, self._equinox.is_array)
         # The type is `Any` because the class that `equinox.filter_jit` returns is private.
         self._equinox_function = equinox_function
-        self._cache: dict[Hashable, tuple[TracedComputation, Any]] = {}
+        self._cache: TraceCache[tuple[TracedComputation, Any]] = TraceCache()
         functools.update_wrapper(self, fun)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -94,7 +95,7 @@ class FilteredJittedFunction:
             ) from error
         if entry is None:
             entry = self._trace(leaves, input_tree, static_inputs)
-            self._cache[key] = entry
+            self._cache.put(key, entry)
         computation, static_outputs = entry
         return equinox.combine(computation.evaluate(leaves), static_outputs)
 
