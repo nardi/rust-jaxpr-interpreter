@@ -45,6 +45,25 @@ jobs:
       - name: Check the performance targets
         run: uv run --no-sync python benches/targets.py
 
+  versions:
+    name: JAX ${{ matrix.jax }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        jax: ['0.10.*', '0.11.*', '0.12.*']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - name: Install the Python dependencies
+        run: |
+          uv sync --no-install-project
+          uv pip install "jax==${{ matrix.jax }}" "jaxlib==${{ matrix.jax }}" cyxla cyxla-pjrt-cpu
+      - name: Build the release extension
+        run: uv run --no-sync maturin develop --uv --release
+      - name: Run the tests
+        run: uv run --no-sync pytest tests -q
+
   linux:
     runs-on: ${{ matrix.platform.runner }}
     strategy:
@@ -130,7 +149,7 @@ jobs:
     name: Release
     runs-on: ubuntu-latest
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
-    needs: [check, linux, windows, macos, sdist]
+    needs: [check, versions, linux, windows, macos, sdist]
     environment: pypi
     permissions:
       # The PyPI trusted publishing and the attestation need an OIDC token.

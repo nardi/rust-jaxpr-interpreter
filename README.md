@@ -40,7 +40,8 @@ plugin:
 pip install cyxla cyxla-pjrt-cpu
 ```
 
-oxijax needs JAX 0.10 and Python 3.11 or later.
+oxijax needs a JAX version from 0.10 to 0.12 and Python 3.11 or later. The tests run on
+each of these minor versions of JAX.
 
 ## Usage
 
