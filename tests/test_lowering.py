@@ -190,3 +190,22 @@ def test_primitive_that_cannot_be_traced_keeps_the_unsupported_error():
     with pytest.raises(NotImplementedError, match="`untraceable_example`") as error:
         ojx.eval_jaxpr(jaxpr.jaxpr, jaxpr.consts, np.ones(3))
     assert error.value.__cause__ is not None
+
+
+@pytest.mark.skipif(
+    not hasattr(jax.lax, "one_minus_square"), reason="This JAX version has no `one_minus_square`."
+)
+def test_one_minus_square_matches_jax():
+    """The derivative of `tanh` binds `one_minus_square`, which runs without XLA."""
+    points = jnp.linspace(-2.0, 2.0, 7)
+    function = jax.vmap(jax.grad(jnp.tanh))
+    np.testing.assert_allclose(ojx.jit(function)(points), function(points), rtol=1e-6)
+
+
+@pytest.mark.skipif(not hasattr(jax.lax, "fma"), reason="This JAX version has no `fma`.")
+def test_fused_multiply_add_matches_jax():
+    """The `fma` primitive computes `first * second + third`."""
+    first, second, third = jnp.arange(3.0), jnp.arange(3.0) + 2, jnp.ones(3)
+    np.testing.assert_allclose(
+        ojx.jit(jax.lax.fma)(first, second, third), jax.lax.fma(first, second, third), rtol=1e-6
+    )

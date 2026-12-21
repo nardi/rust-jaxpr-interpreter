@@ -7,7 +7,8 @@ resulting Jaxpr as a nested call, so the interpreter needs no code for these pri
 parser lowers each equation whose primitive it does not know.
 
 The `impl` rule of a few primitives binds the primitive again, so the module has an explicit
-rule for each of them.
+rule for each of them. The primitives `one_minus_square` and `fma` exist only in newer JAX
+versions. Explicit rules let them run without XLA.
 """
 
 from collections.abc import Callable, Iterator
@@ -28,7 +29,21 @@ def _unstack(operand, *, axis: int) -> list:
     ]
 
 
-_EXPLICIT_RULES: dict[str, Callable[..., object]] = {"unstack": _unstack}
+def _one_minus_square(operand):
+    """Return `1 - operand * operand`."""
+    return 1 - operand * operand
+
+
+def _fused_multiply_add(first, second, third):
+    """Return `first * second + third`."""
+    return first * second + third
+
+
+_EXPLICIT_RULES: dict[str, Callable[..., object]] = {
+    "unstack": _unstack,
+    "one_minus_square": _one_minus_square,
+    "fma": _fused_multiply_add,
+}
 """The rules for the primitives that have no `impl` rule that traces other primitives. The key is
 the name of the primitive. A rule receives the same arguments as `Primitive.impl`."""
 
