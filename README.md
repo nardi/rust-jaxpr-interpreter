@@ -143,6 +143,7 @@ arrays.
 - Sorting primitives: `sort`, with several operands and several keys, and `top_k`. The
   `sort` primitive is stable and places NaN last. The `top_k` primitive orders values by
   the IEEE 754 total order.
+- The `reduce_precision` primitive, for `float32` and `float64`.
 - Shape primitives: `broadcast_in_dim`, `reshape`, `squeeze`, `transpose`, `rev`,
   `tile`, `concatenate`, `stack` and `pad`, with negative and interior padding.
 - Slicing primitives: `slice` with strides, `split`, `dynamic_slice` and

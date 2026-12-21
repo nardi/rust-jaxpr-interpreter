@@ -16,6 +16,7 @@ mod conversion;
 mod cumulative;
 mod higher_order;
 mod identity;
+mod precision;
 mod reduction;
 mod selection;
 mod shape;
@@ -40,6 +41,7 @@ pub use conversion::{BitcastConvertType, ConvertElementType};
 pub use cumulative::Cumulative;
 pub use higher_order::Call;
 pub use identity::Identity;
+pub use precision::ReducePrecision;
 pub use reduction::Reduction;
 pub use selection::SelectN;
 pub use shape::{BroadcastInDim, Reshape, Reverse, Squeeze, Tile, Transpose};
@@ -59,6 +61,7 @@ pub enum Primitive {
     Cumulative(Cumulative),
     Sort(Sort),
     TopK(TopK),
+    ReducePrecision(ReducePrecision),
     BroadcastInDim(BroadcastInDim),
     Reshape(Reshape),
     Squeeze(Squeeze),
@@ -113,6 +116,7 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         )?)),
         "sort" => Ok(Primitive::Sort(Sort::parse(parameters)?)),
         "top_k" => Ok(Primitive::TopK(TopK::parse(parameters)?)),
+        "reduce_precision" => ReducePrecision::parse(parameters).map(Primitive::ReducePrecision),
         "reshape" => Ok(Primitive::Reshape(Reshape::parse(parameters)?)),
         "squeeze" => Ok(Primitive::Squeeze(Squeeze::parse(parameters)?)),
         "transpose" => Ok(Primitive::Transpose(Transpose::parse(parameters)?)),
@@ -151,6 +155,7 @@ impl Primitive {
             | Primitive::Reduction(_)
             | Primitive::ArgReduction(_)
             | Primitive::Cumulative(_)
+            | Primitive::ReducePrecision(_)
             | Primitive::BroadcastInDim(_)
             | Primitive::Reshape(_)
             | Primitive::Squeeze(_)
@@ -208,6 +213,9 @@ impl Primitive {
             }
             Primitive::Sort(sort) => sort.evaluate(inputs),
             Primitive::TopK(top_k) => top_k.evaluate(read_single_input(inputs)?),
+            Primitive::ReducePrecision(precision) => {
+                Ok(vec![precision.evaluate(read_single_input(inputs)?)?])
+            }
             Primitive::BroadcastInDim(broadcast) => {
                 Ok(vec![broadcast.evaluate(read_single_input(inputs)?)?])
             }
