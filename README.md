@@ -138,6 +138,8 @@ arrays.
   `reduce_or`, `reduce_xor`, `argmax` and `argmin`. The `argmax` and `argmin` primitives
   return the index of the first NaN if the operand contains a NaN. The `reduce_sum`
   primitive uses pairwise summation for floating point values.
+- Cumulative primitives: `cumsum`, `cumprod`, `cummax`, `cummin` and `cumlogsumexp`,
+  with the `reverse` parameter.
 - Shape primitives: `broadcast_in_dim`, `reshape`, `squeeze`, `transpose`, `rev`,
   `tile`, `concatenate`, `stack` and `pad`, with negative and interior padding.
 - Slicing primitives: `slice` with strides, `split`, `dynamic_slice` and

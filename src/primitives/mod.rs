@@ -13,6 +13,7 @@ mod clamp;
 mod construction;
 mod control_flow;
 mod conversion;
+mod cumulative;
 mod higher_order;
 mod identity;
 mod reduction;
@@ -35,6 +36,7 @@ pub use clamp::Clamp;
 pub use construction::{Concatenate, Iota, Pad, Stack};
 pub use control_flow::{Cond, While};
 pub use conversion::{BitcastConvertType, ConvertElementType};
+pub use cumulative::Cumulative;
 pub use higher_order::Call;
 pub use identity::Identity;
 pub use reduction::Reduction;
@@ -52,6 +54,7 @@ pub enum Primitive {
     BitcastConvertType(BitcastConvertType),
     Reduction(Reduction),
     ArgReduction(ArgReduction),
+    Cumulative(Cumulative),
     BroadcastInDim(BroadcastInDim),
     Reshape(Reshape),
     Squeeze(Squeeze),
@@ -87,6 +90,9 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
     }
     if let Some(reduction) = ArgReduction::parse(name, parameters)? {
         return Ok(Primitive::ArgReduction(reduction));
+    }
+    if let Some(cumulative) = Cumulative::parse(name, parameters)? {
+        return Ok(Primitive::Cumulative(cumulative));
     }
     if let Some(identity) = Identity::parse(name) {
         return Ok(Primitive::Identity(identity));
@@ -138,6 +144,7 @@ impl Primitive {
             | Primitive::BitcastConvertType(_)
             | Primitive::Reduction(_)
             | Primitive::ArgReduction(_)
+            | Primitive::Cumulative(_)
             | Primitive::BroadcastInDim(_)
             | Primitive::Reshape(_)
             | Primitive::Squeeze(_)
@@ -187,6 +194,9 @@ impl Primitive {
             }
             Primitive::ArgReduction(reduction) => {
                 Ok(vec![reduction.evaluate(read_single_input(inputs)?)?])
+            }
+            Primitive::Cumulative(cumulative) => {
+                Ok(vec![cumulative.evaluate(read_single_input(inputs)?)?])
             }
             Primitive::BroadcastInDim(broadcast) => {
                 Ok(vec![broadcast.evaluate(read_single_input(inputs)?)?])
