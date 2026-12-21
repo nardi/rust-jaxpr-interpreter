@@ -41,7 +41,12 @@ def compute_signature(leaves: Sequence[object]) -> tuple[Hashable, ...]:
     Raises:
         TypeError: If a leaf is not a valid JAX type.
     """
-    abstract_values = tuple(jax.typeof(leaf) for leaf in leaves)
+    abstract_values = tuple(
+        # A NumPy array never has a weak type, so its shape and dtype identify its
+        # abstract value. This is faster than `jax.typeof`.
+        (leaf.shape, leaf.dtype) if type(leaf) is np.ndarray else jax.typeof(leaf)
+        for leaf in leaves
+    )
     return (bool(jax.config.jax_enable_x64), abstract_values)
 
 

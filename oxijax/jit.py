@@ -134,6 +134,13 @@ class JittedFunction:
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Evaluate the function on `args` and `kwargs`."""
+        if not self._static_argnums and not self._static_argnames:
+            leaves, input_tree = jax.tree.flatten((args, kwargs))
+            if contains_tracer(leaves):
+                return self._jax_function(*args, **kwargs)
+            return self._evaluate_cached(
+                args, kwargs, leaves, (input_tree, compute_signature(leaves))
+            )
         static_positions = {
             number % len(args)
             for number in self._static_argnums
@@ -161,6 +168,12 @@ class JittedFunction:
         if contains_tracer(leaves):
             return self._jax_function(*args, **kwargs)
         key = (input_tree, static_values, compute_signature(leaves))
+        return self._evaluate_cached(args, kwargs, leaves, key)
+
+    def _evaluate_cached(
+        self, args: tuple[Any, ...], kwargs: dict[str, Any], leaves: list[Any], key: Hashable
+    ) -> Any:
+        """Evaluate the trace for `key` on `leaves`, and trace the function if needed."""
         try:
             computation = self._cache.get(key)
         except TypeError as error:
