@@ -88,9 +88,15 @@ pub fn parse_owned_value(object: &Bound<'_, PyAny>) -> PyResult<DynValue<'static
     Ok(array.as_view().into_owned())
 }
 
-/// Return whether a dtype object is the dtype of typed keys, which has an `_impl` attribute.
-fn is_key_dtype(dtype: &Bound<'_, PyAny>) -> bool {
-    dtype.hasattr("_impl").unwrap_or(false)
+/// Return the shape of the `uint32` words in one key for the dtype of typed keys, and `None` for
+/// any other dtype.
+fn find_key_word_shape(dtype: &Bound<'_, PyAny>) -> PyResult<Option<Vec<usize>>> {
+    dtype
+        .py()
+        .import("oxijax._compat")?
+        .getattr("find_key_word_shape")?
+        .call1((dtype,))?
+        .extract()
 }
 
 /// Read the shape and dtype of a JAX `ShapedArray`.
@@ -100,11 +106,7 @@ fn is_key_dtype(dtype: &Bound<'_, PyAny>) -> bool {
 pub fn parse_abstract_value(object: &Bound<'_, PyAny>) -> PyResult<AbstractValue> {
     let mut shape: Vec<usize> = object.getattr("shape")?.extract()?;
     let dtype_object = object.getattr("dtype")?;
-    let dtype = if is_key_dtype(&dtype_object) {
-        let word_shape: Vec<usize> = dtype_object
-            .getattr("_impl")?
-            .getattr("key_shape")?
-            .extract()?;
+    let dtype = if let Some(word_shape) = find_key_word_shape(&dtype_object)? {
         shape.extend(word_shape);
         DType::U32
     } else {
@@ -172,7 +174,7 @@ pub fn parse_jaxpr(object: &Bound<'_, PyAny>) -> PyResult<Jaxpr> {
 ///
 /// `lower_key_equation` in `oxijax/_keys.py` creates this Jaxpr. It raises `NotImplementedError`
 /// for the primitives that do not support key arrays, such as `gather`.
-const KEY_LOWERED_PRIMITIVES: [&str; 16] = [
+const KEY_LOWERED_PRIMITIVES: [&str; 17] = [
     "random_seed",
     "random_split",
     "random_fold_in",
@@ -189,6 +191,7 @@ const KEY_LOWERED_PRIMITIVES: [&str; 16] = [
     "ne",
     "pad",
     "sort",
+    "unstack",
 ];
 
 /// Return a primitive that computes an equation whose primitive has no native implementation.
@@ -228,7 +231,7 @@ fn lower_unsupported_equation(equation: &Bound<'_, PyAny>, error: PyErr) -> PyRe
 fn involves_keys(equation: &Bound<'_, PyAny>) -> PyResult<bool> {
     for attribute in ["invars", "outvars"] {
         for variable in equation.getattr(attribute)?.try_iter()? {
-            if is_key_dtype(&variable?.getattr("aval")?.getattr("dtype")?) {
+            if find_key_word_shape(&variable?.getattr("aval")?.getattr("dtype")?)?.is_some() {
                 return Ok(true);
             }
         }
@@ -303,7 +306,12 @@ impl VariableNumbering {
     /// Convert a JAX `JaxprEqn`.
     fn parse_equation(&mut self, equation: &Bound<'_, PyAny>) -> PyResult<Equation> {
         let primitive_name: String = equation.getattr("primitive")?.getattr("name")?.extract()?;
-        let parameters = equation.getattr("params")?.cast_into::<PyDict>()?;
+        let parameters = equation
+            .py()
+            .import("oxijax._compat")?
+            .getattr("normalize_parameters")?
+            .call1((&primitive_name, equation.getattr("params")?))?
+            .cast_into::<PyDict>()?;
         let primitive = if KEY_LOWERED_PRIMITIVES.contains(&primitive_name.as_str())
             && involves_keys(equation)?
         {
@@ -361,10 +369,9 @@ mod tests {
     use pyo3::{ffi::c_str, types::PyModule};
 
     use super::{
-        Atom, Bound, DType, PyAny, PyDict, PyDictMethods, PyModuleMethods, PyTypeError,
-        PyValueError, Python, involves_keys, parse_abstract_value, parse_closed_jaxpr,
-        parse_closed_jaxpr_parameter, parse_constants, parse_jaxpr, parse_owned_value,
-        parse_parameter,
+        Atom, Bound, PyAny, PyDict, PyDictMethods, PyModuleMethods, PyTypeError, PyValueError,
+        Python, parse_abstract_value, parse_closed_jaxpr, parse_closed_jaxpr_parameter,
+        parse_constants, parse_jaxpr, parse_owned_value, parse_parameter,
     };
 
     /// Python code that creates objects with the attributes of the JAX Jaxpr types.
@@ -399,6 +406,7 @@ constant = create_variable()
     fn with_fake_jax(body: impl for<'py> FnOnce(Python<'py>, &Bound<'py, PyModule>)) {
         Python::initialize();
         Python::attach(|py| {
+            crate::test_support::install_fake_compat(py);
             let module =
                 PyModule::from_code(py, FAKE_JAX_CODE, c"fake_jax.py", c"fake_jax").unwrap();
             body(py, &module);
@@ -412,6 +420,17 @@ constant = create_variable()
     ) -> Bound<'py, PyAny> {
         let code = std::ffi::CString::new(expression).unwrap();
         module.py().eval(&code, Some(&module.dict()), None).unwrap()
+    }
+
+    /// The shape and dtype of an abstract value are read from the `shape` and `dtype` attributes.
+    #[test]
+    fn parse_abstract_value_reads_the_shape_and_dtype() {
+        with_fake_jax(|_, module| {
+            let abstract_value = evaluate_expression(module, "x.aval");
+            let abstract_value = parse_abstract_value(&abstract_value).unwrap();
+            assert_eq!(&*abstract_value.shape, &[2]);
+            assert_eq!(abstract_value.dtype, crate::dtype::DType::F32);
+        });
     }
 
     /// A parameter is read from the `params` dictionary with the type that the caller names.
@@ -477,28 +496,6 @@ constant = create_variable()
             assert!(matches!(jaxpr.outputs[0], Atom::Variable(2)));
             assert!(matches!(jaxpr.outputs[2], Atom::Literal(_)));
             assert_eq!(closed_jaxpr.constants.len(), 1);
-        });
-    }
-
-    /// An array of keys has the shape of its words, and the dtype `uint32`.
-    #[test]
-    fn parse_abstract_value_expands_key_arrays() {
-        with_fake_jax(|_, module| {
-            let key_aval = evaluate_expression(
-                module,
-                "Namespace(shape=(3,), dtype=Namespace(_impl=Namespace(key_shape=(2,))))",
-            );
-            let parsed = parse_abstract_value(&key_aval).unwrap();
-            assert_eq!(parsed.shape.as_ref(), [3, 2]);
-            assert_eq!(parsed.dtype, DType::U32);
-            let key_variable = evaluate_expression(
-                module,
-                "create_equation('slice', [Namespace(aval=Namespace(\
-                    shape=(), dtype=Namespace(_impl=1)))], [])",
-            );
-            assert!(involves_keys(&key_variable).unwrap());
-            let plain_variable = evaluate_expression(module, "create_equation('add', [x], [y])");
-            assert!(!involves_keys(&plain_variable).unwrap());
         });
     }
 

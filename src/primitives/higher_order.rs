@@ -149,8 +149,10 @@ mod tests {
     use super::{Call, CustomLinearSolve, PlatformIndex};
     use crate::jaxpr::ClosedJaxpr;
     use crate::jaxpr::Jaxpr;
+    use crate::test_support::create_empty_open_jaxpr;
     use pyo3::exceptions::PyValueError;
     use pyo3::prelude::Python;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     /// A `Call` evaluates its nested Jaxpr, and `PlatformIndex` selects the entry for the CPU.
     #[test]
@@ -171,6 +173,19 @@ mod tests {
         let platform_index = PlatformIndex { index: 1 };
         let value = platform_index.evaluate();
         assert_eq!(value.dtype(), crate::dtype::DType::I32);
+    }
+
+    /// An open Jaxpr, which `remat2` has in JAX 0.10 and JAX 0.11, is parsed without constants.
+    #[test]
+    fn call_parses_an_open_jaxpr() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            let jaxpr = create_empty_open_jaxpr(py);
+            parameters.set_item("jaxpr", jaxpr).unwrap();
+            let call = Call::parse("remat2", &parameters).unwrap();
+            assert!(call.callee.constants.is_empty());
+        });
     }
 
     /// An equation with fewer inputs than the solver needs raises a `ValueError`.

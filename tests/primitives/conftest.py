@@ -33,7 +33,9 @@ def _check_matches_jax(
     with context:
         closed_jaxpr = jax.make_jaxpr(f)(*args)
         y_ref = jax.core.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, *args)
-    y = ojx.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, *args)
+        # The interpreter lowers primitives without a native implementation by tracing them, so
+        # it runs in the same 64 bit mode as the tracing above.
+        y = ojx.eval_jaxpr(closed_jaxpr.jaxpr, closed_jaxpr.consts, *args)
 
     assert len(y) == len(y_ref)
     for actual, reference in zip(y, y_ref, strict=True):

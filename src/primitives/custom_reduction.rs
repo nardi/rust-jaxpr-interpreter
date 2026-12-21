@@ -251,9 +251,11 @@ mod tests {
     use crate::jaxpr::ClosedJaxpr;
     use crate::jaxpr::{AbstractValue, InputVariable, Jaxpr};
     use crate::primitives::window::WindowGeometry;
+    use crate::test_support::create_empty_open_jaxpr;
     use ndarray::{ArrayD, IxDyn};
     use pyo3::exceptions::PyValueError;
     use pyo3::prelude::Python;
+    use pyo3::types::{PyDict, PyDictMethods, PyTuple};
 
     /// Create a closed Jaxpr that expects one `float32` argument and returns nothing, so that it
     /// fails when it receives the two arguments of a combination.
@@ -283,6 +285,24 @@ mod tests {
                 .unwrap()
                 .into(),
         )
+    }
+
+    /// An open Jaxpr, which `reduce_window` has in JAX 0.10 and JAX 0.11, is parsed with the
+    /// constants from the parameter `consts`.
+    #[test]
+    fn parse_reads_the_constants_of_an_open_jaxpr() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            let jaxpr = create_empty_open_jaxpr(py);
+            parameters.set_item("jaxpr", jaxpr).unwrap();
+            parameters.set_item("dimensions", (0,)).unwrap();
+            parameters.set_item("consts", PyTuple::empty(py)).unwrap();
+            let reduction = CustomReduction::parse(&parameters).unwrap();
+            assert!(reduction.operation.constants.is_empty());
+            parameters.del_item("consts").unwrap();
+            assert!(CustomReduction::parse(&parameters).is_err());
+        });
     }
 
     /// The reductions raise a `ValueError` for inputs that do not fit.

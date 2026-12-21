@@ -480,6 +480,7 @@ mod tests {
     fn parse_creates_a_primitive_from_a_compiled_equation() {
         Python::initialize();
         Python::attach(|py| {
+            crate::test_support::install_fake_compat(py);
             let pointer = NonNull::new(double_first_input as *mut c_void).unwrap();
             // SAFETY: The pointer is the address of a function that has the type of `execute`.
             let capsule =
