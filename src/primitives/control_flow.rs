@@ -276,13 +276,7 @@ mod tests {
     /// Create a closed Jaxpr that has no variables, equations or outputs.
     fn empty_closed_jaxpr() -> ClosedJaxpr {
         ClosedJaxpr {
-            jaxpr: Jaxpr {
-                constant_variables: Box::new([]),
-                argument_variables: Box::new([]),
-                outputs: Box::new([]),
-                equations: Box::new([]),
-                variable_count: 0,
-            },
+            jaxpr: Jaxpr::new(Box::new([]), Box::new([]), Box::new([]), Box::new([]), 0),
             constants: Box::new([]),
         }
     }

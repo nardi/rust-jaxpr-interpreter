@@ -261,19 +261,19 @@ mod tests {
     /// fails when it receives the two arguments of a combination.
     fn failing_operation() -> ClosedJaxpr {
         ClosedJaxpr {
-            jaxpr: Jaxpr {
-                constant_variables: Box::new([]),
-                argument_variables: Box::new([InputVariable {
+            jaxpr: Jaxpr::new(
+                Box::new([]),
+                Box::new([InputVariable {
                     index: 0,
                     abstract_value: AbstractValue {
                         shape: Box::new([]),
                         dtype: DType::F32,
                     },
                 }]),
-                outputs: Box::new([]),
-                equations: Box::new([]),
-                variable_count: 1,
-            },
+                Box::new([]),
+                Box::new([]),
+                1,
+            ),
             constants: Box::new([]),
         }
     }

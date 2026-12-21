@@ -55,6 +55,48 @@ pub struct Jaxpr {
     pub equations: Box<[Equation]>,
     /// The number of variable slots that the environment needs.
     pub variable_count: usize,
+    /// For each variable, the position of the last equation that needs the variable. This is the
+    /// last equation that reads the variable, or the equation that writes it when no equation
+    /// reads it. A variable that the Jaxpr returns, and a variable that no equation writes, has
+    /// no position. `Jaxpr::new` computes the positions, so a change to `equations` or `outputs`
+    /// after the creation makes them wrong.
+    pub last_reads: Box<[Option<usize>]>,
+}
+
+impl Jaxpr {
+    /// Create a Jaxpr and compute the last read of each variable.
+    pub fn new(
+        constant_variables: Box<[InputVariable]>,
+        argument_variables: Box<[InputVariable]>,
+        outputs: Box<[Atom]>,
+        equations: Box<[Equation]>,
+        variable_count: usize,
+    ) -> Jaxpr {
+        let mut last_reads = vec![None; variable_count];
+        for (position, equation) in equations.iter().enumerate() {
+            for &index in equation.outputs.iter() {
+                last_reads[index] = Some(position);
+            }
+            for atom in equation.inputs.iter() {
+                if let Atom::Variable(index) = atom {
+                    last_reads[*index] = Some(position);
+                }
+            }
+        }
+        for atom in outputs.iter() {
+            if let Atom::Variable(index) = atom {
+                last_reads[*index] = None;
+            }
+        }
+        Jaxpr {
+            constant_variables,
+            argument_variables,
+            outputs,
+            equations,
+            variable_count,
+            last_reads: last_reads.into(),
+        }
+    }
 }
 
 /// A Jaxpr together with the values for its constant variables.
@@ -127,13 +169,13 @@ mod tests {
     #[test]
     fn closed_jaxpr_contains_constants_and_equations() {
         let constant = DynValue::F32(CowArray::from(ArrayD::zeros(IxDyn(&[]))));
-        let jaxpr = Jaxpr {
-            constant_variables: Box::new([create_input_variable(0)]),
-            argument_variables: Box::new([create_input_variable(1)]),
-            outputs: Box::new([Atom::Variable(1)]),
-            equations: Box::new([]),
-            variable_count: 2,
-        };
+        let jaxpr = Jaxpr::new(
+            Box::new([create_input_variable(0)]),
+            Box::new([create_input_variable(1)]),
+            Box::new([Atom::Variable(1)]),
+            Box::new([]),
+            2,
+        );
         let closed_jaxpr = ClosedJaxpr {
             jaxpr,
             constants: Box::new([constant]),

@@ -160,13 +160,13 @@ pub fn parse_jaxpr(object: &Bound<'_, PyAny>) -> PyResult<Jaxpr> {
         .map(|equation| numbering.parse_equation(&equation?))
         .collect::<PyResult<Box<[Equation]>>>()?;
     let outputs = numbering.parse_atoms(&object.getattr("outvars")?)?;
-    Ok(Jaxpr {
+    Ok(Jaxpr::new(
         constant_variables,
         argument_variables,
         outputs,
         equations,
-        variable_count: numbering.indices.len(),
-    })
+        numbering.indices.len(),
+    ))
 }
 
 /// The names of the primitives that need a different Jaxpr when an operand or a result is a key

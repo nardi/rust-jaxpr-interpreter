@@ -10,7 +10,7 @@ use pyo3::{
 };
 
 use crate::dtype::DynValue;
-use crate::jaxpr::{Atom, ClosedJaxpr, InputVariable, Jaxpr, VariableIndex};
+use crate::jaxpr::{Atom, ClosedJaxpr, InputVariable, VariableIndex};
 
 /// The values of the variables in one Jaxpr while it is evaluated.
 #[derive(Debug)]
@@ -123,30 +123,6 @@ impl<'a> Environment<'a> {
     }
 }
 
-/// Return, for each variable, the position of the last equation that needs the variable. This is
-/// the last equation that reads the variable, or the equation that writes it when no equation
-/// reads it. A variable that the Jaxpr returns, and a variable that no equation writes, has no
-/// position.
-pub(crate) fn find_last_reads(jaxpr: &Jaxpr) -> Vec<Option<usize>> {
-    let mut last_reads = vec![None; jaxpr.variable_count];
-    for (position, equation) in jaxpr.equations.iter().enumerate() {
-        for &index in equation.outputs.iter() {
-            last_reads[index] = Some(position);
-        }
-        for atom in equation.inputs.iter() {
-            if let Atom::Variable(index) = atom {
-                last_reads[*index] = Some(position);
-            }
-        }
-    }
-    for atom in jaxpr.outputs.iter() {
-        if let Atom::Variable(index) = atom {
-            last_reads[*index] = None;
-        }
-    }
-    last_reads
-}
-
 /// Evaluate a `ClosedJaxpr` on the arguments and return the owned output values.
 ///
 /// Each call creates its own environment, so the lifetime `'a` of the arguments is independent of
@@ -165,7 +141,6 @@ pub fn evaluate_jaxpr<'a, 'out>(
     )?;
     environment.write_checked(&jaxpr.argument_variables, arguments, "Argument")?;
 
-    let last_reads = find_last_reads(jaxpr);
     for (position, equation) in jaxpr.equations.iter().enumerate() {
         let outputs = {
             let inputs = equation
@@ -185,7 +160,7 @@ pub fn evaluate_jaxpr<'a, 'out>(
             Atom::Literal(_) => None,
         });
         for index in read_indices.chain(equation.outputs.iter()) {
-            if last_reads[*index] == Some(position) {
+            if jaxpr.last_reads[*index] == Some(position) {
                 environment.release(*index);
             }
         }
@@ -201,7 +176,7 @@ mod tests {
     use ndarray::{ArrayD, CowArray, IxDyn};
     use pyo3::{PyErr, Python, exceptions::PyKeyError};
 
-    use super::{evaluate_jaxpr, find_last_reads};
+    use super::evaluate_jaxpr;
     use crate::dtype::DynValue;
     use crate::dtype::{DType, assert_value_eq};
     use crate::jaxpr::{AbstractValue, Equation, Jaxpr};
@@ -237,13 +212,13 @@ mod tests {
         variable_count: usize,
     ) -> ClosedJaxpr {
         ClosedJaxpr {
-            jaxpr: Jaxpr {
-                constant_variables: constant_variables.into(),
-                argument_variables: argument_variables.into(),
-                outputs: outputs.into(),
-                equations: equations.into(),
+            jaxpr: Jaxpr::new(
+                constant_variables.into(),
+                argument_variables.into(),
+                outputs.into(),
+                equations.into(),
                 variable_count,
-            },
+            ),
             constants: constants.into(),
         }
     }
@@ -265,11 +240,11 @@ mod tests {
         )
     }
 
-    /// `find_last_reads` returns the position of the last equation that needs each variable.
+    /// `Jaxpr::new` stores the position of the last equation that needs each variable.
     ///
     /// A returned variable has no position, and an unread output has the position of its equation.
     #[test]
-    fn find_last_reads_includes_unread_outputs() {
+    fn last_reads_include_unread_outputs() {
         let addition = |inputs: [usize; 2], output: usize| Equation {
             inputs: Box::new([Atom::Variable(inputs[0]), Atom::Variable(inputs[1])]),
             outputs: Box::new([output]),
@@ -287,8 +262,11 @@ mod tests {
             vec![Atom::Variable(4)],
             5,
         );
-        let last_reads = find_last_reads(&closed_jaxpr.jaxpr);
-        assert_eq!(last_reads, vec![Some(0), Some(0), Some(2), Some(2), None]);
+        let last_reads = &closed_jaxpr.jaxpr.last_reads;
+        assert_eq!(
+            last_reads.as_ref(),
+            vec![Some(0), Some(0), Some(2), Some(2), None]
+        );
         let unread = create_closed_jaxpr(
             vec![],
             vec![],
@@ -297,7 +275,10 @@ mod tests {
             vec![Atom::Variable(2)],
             3,
         );
-        assert_eq!(find_last_reads(&unread.jaxpr), vec![Some(1), Some(1), None]);
+        assert_eq!(
+            unread.jaxpr.last_reads.as_ref(),
+            vec![Some(1), Some(1), None]
+        );
         let dead = create_closed_jaxpr(
             vec![],
             vec![],
@@ -306,7 +287,7 @@ mod tests {
             vec![Atom::Variable(0)],
             2,
         );
-        assert_eq!(find_last_reads(&dead.jaxpr), vec![None, Some(0)]);
+        assert_eq!(dead.jaxpr.last_reads.as_ref(), vec![None, Some(0)]);
     }
 
     /// Evaluate `closed_jaxpr` on `arguments`.

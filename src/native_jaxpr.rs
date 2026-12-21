@@ -90,16 +90,16 @@ mod tests {
         };
         NativeJaxpr {
             closed_jaxpr: ClosedJaxpr {
-                jaxpr: Jaxpr {
-                    constant_variables: Box::new([crate::jaxpr::InputVariable {
+                jaxpr: Jaxpr::new(
+                    Box::new([crate::jaxpr::InputVariable {
                         index: 0,
                         abstract_value,
                     }]),
-                    argument_variables: Box::new([]),
-                    outputs: Box::new([Atom::Variable(0)]),
-                    equations: Box::new([]),
-                    variable_count: 1,
-                },
+                    Box::new([]),
+                    Box::new([Atom::Variable(0)]),
+                    Box::new([]),
+                    1,
+                ),
                 constants: Box::new([constant]),
             },
         }

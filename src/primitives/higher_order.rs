@@ -158,13 +158,7 @@ mod tests {
     #[test]
     fn call_evaluates_the_callee_and_platform_index_selects_cpu() {
         let callee = ClosedJaxpr {
-            jaxpr: Jaxpr {
-                constant_variables: Box::new([]),
-                argument_variables: Box::new([]),
-                outputs: Box::new([]),
-                equations: Box::new([]),
-                variable_count: 0,
-            },
+            jaxpr: Jaxpr::new(Box::new([]), Box::new([]), Box::new([]), Box::new([]), 0),
             constants: Box::new([]),
         };
         let call = Call { callee };
@@ -195,13 +189,7 @@ mod tests {
             skipped_constant_count: 1,
             solve_constant_count: 1,
             solve: ClosedJaxpr {
-                jaxpr: Jaxpr {
-                    constant_variables: Box::new([]),
-                    argument_variables: Box::new([]),
-                    outputs: Box::new([]),
-                    equations: Box::new([]),
-                    variable_count: 0,
-                },
+                jaxpr: Jaxpr::new(Box::new([]), Box::new([]), Box::new([]), Box::new([]), 0),
                 constants: Box::new([]),
             },
         };
