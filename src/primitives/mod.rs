@@ -34,7 +34,7 @@ pub use higher_order::Call;
 pub use identity::Identity;
 pub use reduction::Reduction;
 pub use selection::SelectN;
-pub use shape::BroadcastInDim;
+pub use shape::{BroadcastInDim, Reshape, Reverse, Squeeze, Tile, Transpose};
 pub use unary::UnaryOperation;
 
 /// A primitive with its parameters.
@@ -46,6 +46,11 @@ pub enum Primitive {
     BitcastConvertType(BitcastConvertType),
     Reduction(Reduction),
     BroadcastInDim(BroadcastInDim),
+    Reshape(Reshape),
+    Squeeze(Squeeze),
+    Transpose(Transpose),
+    Reverse(Reverse),
+    Tile(Tile),
     SelectN(SelectN),
     Clamp(Clamp),
     Identity(Identity),
@@ -78,6 +83,11 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         "broadcast_in_dim" => Ok(Primitive::BroadcastInDim(BroadcastInDim::parse(
             parameters,
         )?)),
+        "reshape" => Ok(Primitive::Reshape(Reshape::parse(parameters)?)),
+        "squeeze" => Ok(Primitive::Squeeze(Squeeze::parse(parameters)?)),
+        "transpose" => Ok(Primitive::Transpose(Transpose::parse(parameters)?)),
+        "rev" => Ok(Primitive::Reverse(Reverse::parse(parameters)?)),
+        "tile" => Ok(Primitive::Tile(Tile::parse(parameters)?)),
         "select_n" => Ok(Primitive::SelectN(SelectN)),
         "clamp" => Ok(Primitive::Clamp(Clamp)),
         // JAX emits `add_any` when it accumulates gradients. The interpreter evaluates it as
@@ -102,6 +112,11 @@ impl Primitive {
             | Primitive::BitcastConvertType(_)
             | Primitive::Reduction(_)
             | Primitive::BroadcastInDim(_)
+            | Primitive::Reshape(_)
+            | Primitive::Squeeze(_)
+            | Primitive::Transpose(_)
+            | Primitive::Reverse(_)
+            | Primitive::Tile(_)
             | Primitive::SelectN(_)
             | Primitive::Clamp(_) => 1,
             Primitive::Identity(_) => input_count,
@@ -138,6 +153,13 @@ impl Primitive {
             Primitive::BroadcastInDim(broadcast) => {
                 Ok(vec![broadcast.evaluate(read_single_input(inputs)?)?])
             }
+            Primitive::Reshape(reshape) => Ok(vec![reshape.evaluate(read_single_input(inputs)?)?]),
+            Primitive::Squeeze(squeeze) => Ok(vec![squeeze.evaluate(read_single_input(inputs)?)?]),
+            Primitive::Transpose(transpose) => {
+                Ok(vec![transpose.evaluate(read_single_input(inputs)?)?])
+            }
+            Primitive::Reverse(reverse) => Ok(vec![reverse.evaluate(read_single_input(inputs)?)?]),
+            Primitive::Tile(tile) => Ok(vec![tile.evaluate(read_single_input(inputs)?)?]),
             Primitive::SelectN(select) => Ok(vec![select.evaluate(inputs)?]),
             Primitive::Clamp(clamp) => {
                 let [lower, value, upper] = inputs else {
@@ -151,6 +173,27 @@ impl Primitive {
             Primitive::Call(call) => call.evaluate(inputs),
         }
     }
+}
+
+/// Copy a view into a new array with the standard (row-major) layout.
+fn copy_to_standard_layout<T>(view: ndarray::ArrayViewD<'_, T>) -> ndarray::ArrayD<T>
+where
+    T: Clone,
+{
+    // The conversion of an empty view with permuted or reversed axes fails an internal check in
+    // debug builds of `ndarray`. An empty result is created directly.
+    if view.is_empty() {
+        return ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(view.shape()), Vec::new())
+            .expect("An empty array has a valid layout.");
+    }
+    view.as_standard_layout().into_owned()
+}
+
+/// Create the `ValueError` for a parameter or an operand that is not valid for a primitive.
+fn create_invalid_parameter_error(primitive: &str, message: String) -> PyErr {
+    PyValueError::new_err(format!(
+        "The primitive `{primitive}` received invalid input. {message}"
+    ))
 }
 
 /// Return the only input value of a primitive with one operand.
