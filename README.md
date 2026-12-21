@@ -20,8 +20,8 @@ The [roadmap](#roadmap) lists the primitives that oxijax supports and the limits
 
 ## Installation
 
-oxijax is not published on PyPI. You need a Rust toolchain to install it from source
-with pip:
+oxijax is not published on PyPI. You need a Rust toolchain and a C compiler to install
+it from source with pip:
 
 ```bash
 pip install "oxijax @ git+https://github.com/nardi/rust-jaxpr-interpreter"

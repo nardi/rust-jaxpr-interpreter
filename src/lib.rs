@@ -19,6 +19,12 @@ use pyo3::prelude::*;
 
 use crate::native_jaxpr::NativeJaxpr;
 
+/// The global allocator of the extension module. It returns freed memory to the operating system
+/// later than the system allocator does. A loop that allocates and frees large arrays therefore
+/// causes fewer page faults.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Register the classes of the extension module.
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {

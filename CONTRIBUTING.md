@@ -19,8 +19,9 @@ benchmarks and releases. [README.md](README.md) describes the package and its us
 | `.github/workflows/` | The CI workflow, which runs the checks and builds the wheels. |
 
 `rust-toolchain.toml` sets the Rust version, and rustup installs it on the first `cargo`
-command. `uv sync` installs the Python dependencies, and `uv run maturin develop --uv
---release` builds the extension module into the environment.
+command. The allocator needs a C compiler. `uv sync` installs the Python dependencies,
+and `uv run maturin develop --uv --release` builds the extension module into the
+environment.
 
 ## Code guidelines
 
