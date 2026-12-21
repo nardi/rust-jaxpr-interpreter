@@ -151,6 +151,24 @@ def measure_reductions() -> tuple[float, float]:
     return measure_median(lambda: oxijax_function(x), 5), measure_median(reduce_with_numpy, 5)
 
 
+def measure_sorting() -> tuple[float, float]:
+    """Time a sort of one million `float32` values and a sort along the last axis of a 1024
+    by 1024 matrix."""
+    rng = np.random.default_rng(0)
+    vector = rng.random(1_000_000, dtype=np.float32)
+    matrix = rng.random((1024, 1024), dtype=np.float32)
+    oxijax_function = ojx.jit(lambda vector, matrix: (jnp.sort(vector), jnp.sort(matrix, axis=1)))
+
+    def sort_with_numpy() -> tuple[np.ndarray, np.ndarray]:
+        """Sort both arrays with NumPy."""
+        return np.sort(vector), np.sort(matrix, axis=1)
+
+    return (
+        measure_median(lambda: oxijax_function(vector, matrix), 3),
+        measure_median(sort_with_numpy, 3),
+    )
+
+
 FIRST_CALL_SCRIPT = """
 import sys, time
 import numpy as np
@@ -209,6 +227,13 @@ TARGETS = (
         "Sums, maxima and argmax along both axes of 10^6 values, compared with NumPy",
         3.5,
         measure_reductions,
+    ),
+    # NumPy sorts `float32` values with AVX-512 instructions where the processor has them. The
+    # sort in oxijax is a scalar radix sort.
+    Target(
+        "Sorts of 2 * 10^6 values, compared with NumPy",
+        6.0,
+        measure_sorting,
     ),
     Target("First call of 60 equations, compared with `jax.jit`", 0.2, measure_first_call),
 )

@@ -20,6 +20,7 @@ mod reduction;
 mod selection;
 mod shape;
 mod slicing;
+mod sorting;
 mod unary;
 
 use pyo3::{
@@ -43,6 +44,7 @@ pub use reduction::Reduction;
 pub use selection::SelectN;
 pub use shape::{BroadcastInDim, Reshape, Reverse, Squeeze, Tile, Transpose};
 pub use slicing::{DynamicSlice, DynamicUpdateSlice, Split, StaticSlice};
+pub use sorting::{Sort, TopK};
 pub use unary::UnaryOperation;
 
 /// A primitive with its parameters.
@@ -55,6 +57,8 @@ pub enum Primitive {
     Reduction(Reduction),
     ArgReduction(ArgReduction),
     Cumulative(Cumulative),
+    Sort(Sort),
+    TopK(TopK),
     BroadcastInDim(BroadcastInDim),
     Reshape(Reshape),
     Squeeze(Squeeze),
@@ -107,6 +111,8 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         "broadcast_in_dim" => Ok(Primitive::BroadcastInDim(BroadcastInDim::parse(
             parameters,
         )?)),
+        "sort" => Ok(Primitive::Sort(Sort::parse(parameters)?)),
+        "top_k" => Ok(Primitive::TopK(TopK::parse(parameters)?)),
         "reshape" => Ok(Primitive::Reshape(Reshape::parse(parameters)?)),
         "squeeze" => Ok(Primitive::Squeeze(Squeeze::parse(parameters)?)),
         "transpose" => Ok(Primitive::Transpose(Transpose::parse(parameters)?)),
@@ -161,6 +167,8 @@ impl Primitive {
             | Primitive::SelectN(_)
             | Primitive::Clamp(_) => 1,
             Primitive::Split(split) => split.output_count(),
+            Primitive::Sort(_) => input_count,
+            Primitive::TopK(_) => 2,
             Primitive::Identity(_) => input_count,
             Primitive::While(while_loop) => while_loop.output_count(input_count),
             Primitive::Cond(cond) => cond.output_count(),
@@ -198,6 +206,8 @@ impl Primitive {
             Primitive::Cumulative(cumulative) => {
                 Ok(vec![cumulative.evaluate(read_single_input(inputs)?)?])
             }
+            Primitive::Sort(sort) => sort.evaluate(inputs),
+            Primitive::TopK(top_k) => top_k.evaluate(read_single_input(inputs)?),
             Primitive::BroadcastInDim(broadcast) => {
                 Ok(vec![broadcast.evaluate(read_single_input(inputs)?)?])
             }
@@ -503,5 +513,26 @@ mod tests {
         });
         let values = iota.evaluate(&[]).unwrap();
         assert_value_eq!(values[0], I32, array![0, 1, 2].into_dyn());
+    }
+
+    /// The `sort` primitive has one output for each input and `top_k` has two outputs.
+    #[test]
+    fn output_count_of_sorting_primitives() {
+        let sort = Primitive::Sort(Sort {
+            dimension: 0,
+            num_keys: 1,
+        });
+        let top_k = Primitive::TopK(TopK { k: 1, axis: 0 });
+        assert_eq!((sort.output_count(3), top_k.output_count(1)), (3, 2));
+    }
+
+    /// The `evaluate` method dispatches `top_k` and rejects two inputs for it.
+    #[test]
+    fn primitive_evaluate_dispatches_top_k() {
+        let primitive = Primitive::TopK(TopK { k: 1, axis: 0 });
+        let input = DynValue::I32(array![1, 3, 2].into_dyn().into());
+        let outputs = primitive.evaluate(std::slice::from_ref(&input)).unwrap();
+        assert_value_eq!(outputs[0], I32, array![3].into_dyn());
+        assert!(primitive.evaluate(&[input.view(), input.view()]).is_err());
     }
 }

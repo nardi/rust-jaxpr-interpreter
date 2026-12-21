@@ -140,6 +140,9 @@ arrays.
   primitive uses pairwise summation for floating point values.
 - Cumulative primitives: `cumsum`, `cumprod`, `cummax`, `cummin` and `cumlogsumexp`,
   with the `reverse` parameter.
+- Sorting primitives: `sort`, with several operands and several keys, and `top_k`. The
+  `sort` primitive is stable and places NaN last. The `top_k` primitive orders values by
+  the IEEE 754 total order.
 - Shape primitives: `broadcast_in_dim`, `reshape`, `squeeze`, `transpose`, `rev`,
   `tile`, `concatenate`, `stack` and `pad`, with negative and interior padding.
 - Slicing primitives: `slice` with strides, `split`, `dynamic_slice` and
