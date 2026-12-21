@@ -1,38 +1,112 @@
 //! The `select_n` primitive, which chooses each element from one of several cases.
 //!
-//! The first operand is the predicate, and the other operands are the cases. Only a boolean
-//! predicate with two cases is supported, which is the form that `jax.numpy.where` creates.
+//! The first operand is the predicate, and the other operands are the cases. A boolean predicate
+//! chooses between two cases, which is the form that `jax.numpy.where` creates. An integer
+//! predicate chooses between any number of cases. The predicate is either a scalar or has the
+//! shape of the cases.
 
 use ndarray::{ArrayD, CowArray, IxDyn, Zip};
 use pyo3::{
     PyResult,
-    exceptions::{PyNotImplementedError, PyTypeError, PyValueError},
+    exceptions::{PyTypeError, PyValueError},
 };
 
-use crate::dtype::DynValue;
+use crate::dtype::{DynValue, dispatch_all_same_dtype};
 
 /// The `select_n` primitive, which has no parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectN;
 
 impl SelectN {
-    /// Select each element from the case that the predicate names.
+    /// Select each element from the case that the predicate names. An integer predicate outside
+    /// the range of the cases selects the first or the last case.
     pub fn evaluate<'r>(self, inputs: &[DynValue]) -> PyResult<DynValue<'r>> {
-        let [predicate, case_false, case_true] = inputs else {
-            return Err(PyNotImplementedError::new_err(format!(
-                "The primitive `select_n` is only supported for a boolean predicate with two \
-                 cases, but the equation has {} operands.",
-                inputs.len()
-            )));
+        let Some((predicate, cases)) = inputs.split_first() else {
+            return Err(PyValueError::new_err(
+                "The primitive `select_n` expects a predicate and at least one case.",
+            ));
         };
-        let DynValue::Bool(predicate) = predicate else {
-            return Err(PyNotImplementedError::new_err(format!(
-                "The primitive `select_n` with a predicate of dtype `{}` is not supported.",
-                predicate.dtype().name()
-            )));
+        if cases.is_empty() {
+            return Err(PyValueError::new_err(
+                "The primitive `select_n` expects at least one case.",
+            ));
+        }
+        let case_count = cases.len();
+        let indices: ArrayD<usize> = match predicate {
+            DynValue::Bool(predicate) => {
+                let [case_false, case_true] = cases else {
+                    return Err(PyValueError::new_err(format!(
+                        "The primitive `select_n` with a boolean predicate expects two cases, but \
+                         the equation has {case_count}."
+                    )));
+                };
+                return select_between_two_cases(predicate, case_false, case_true);
+            }
+            DynValue::I8(predicate) => predicate.mapv(|value| clamp_to_case(value, case_count)),
+            DynValue::I16(predicate) => predicate.mapv(|value| clamp_to_case(value, case_count)),
+            DynValue::I32(predicate) => predicate.mapv(|value| clamp_to_case(value, case_count)),
+            DynValue::I64(predicate) => predicate.mapv(|value| clamp_to_case(value, case_count)),
+            DynValue::U8(predicate) => predicate.mapv(|value| clamp_to_case(value, case_count)),
+            DynValue::U16(predicate) => predicate.mapv(|value| clamp_to_case(value, case_count)),
+            DynValue::U32(predicate) => predicate.mapv(|value| clamp_to_case(value, case_count)),
+            DynValue::U64(predicate) => predicate.mapv(|value| clamp_to_case(value, case_count)),
+            DynValue::F32(_) | DynValue::F64(_) => {
+                return Err(PyTypeError::new_err(format!(
+                    "The primitive `select_n` received a predicate of the dtype `{}`, which is \
+                     neither boolean nor an integer.",
+                    predicate.dtype().name()
+                )));
+            }
         };
-        select_between_two_cases(predicate, case_false, case_true)
+        dispatch_all_same_dtype!(cases, |arrays| select_among_cases(&indices, &arrays))
     }
+}
+
+/// Convert an integer to the index of a case. A value below 0 selects the first case, and a value
+/// above the last index selects the last case.
+fn clamp_to_case<T>(value: T, case_count: usize) -> usize
+where
+    T: Into<i128>,
+{
+    value.into().clamp(0, case_count as i128 - 1) as usize
+}
+
+/// Select elementwise among cases of the same dtype according to an array of case indices. The
+/// array of indices is a scalar or has the shape of the cases.
+fn select_among_cases<T>(
+    indices: &ArrayD<usize>,
+    cases: &[&CowArray<T, IxDyn>],
+) -> PyResult<ArrayD<T>>
+where
+    T: Copy,
+{
+    let shape = cases[0].shape();
+    let indices = if indices.ndim() == 0 {
+        indices.broadcast(IxDyn(shape))
+    } else {
+        Some(indices.view())
+    };
+    let indices = indices
+        .filter(|view| view.shape() == shape && cases.iter().all(|case| case.shape() == shape))
+        .ok_or_else(|| {
+            PyValueError::new_err(
+                "select_n requires the cases to have the same shape, and the predicate to be a \
+                 scalar or to have this shape.",
+            )
+        })?;
+    // Start from the first case, and overwrite the elements that select a later case.
+    let mut result = cases[0].to_owned();
+    for (case_index, case) in cases.iter().enumerate().skip(1) {
+        Zip::from(&mut result)
+            .and(&indices)
+            .and(*case)
+            .for_each(|element, &chosen, &candidate| {
+                if chosen == case_index {
+                    *element = candidate;
+                }
+            });
+    }
+    Ok(result)
 }
 
 /// Select elementwise between two cases of the same dtype according to a boolean predicate.
@@ -69,8 +143,8 @@ macro_rules! select_between_cases_of_each_dtype {
 use select_between_cases_of_each_dtype;
 
 /// Select elementwise between two arrays according to a boolean predicate array. The value is from
-/// `case_true` where the predicate is true and from `case_false` where it is false. The `select_n`
-/// primitive guarantees that all three arrays have the same shape.
+/// `case_true` where the predicate is true and from `case_false` where it is false. The predicate
+/// is a scalar or has the shape of the cases.
 fn select_elementwise<T>(
     predicate: &CowArray<bool, IxDyn>,
     case_false: &CowArray<T, IxDyn>,
@@ -79,15 +153,21 @@ fn select_elementwise<T>(
 where
     T: Copy,
 {
-    if predicate.shape() != case_false.shape() || case_false.shape() != case_true.shape() {
-        return Err(PyValueError::new_err(format!(
-            "select_n requires all operands to have the same shape, got {:?}, {:?} and {:?}",
-            predicate.shape(),
-            case_false.shape(),
-            case_true.shape()
-        )));
-    }
-    Ok(Zip::from(predicate)
+    let shape = case_false.shape();
+    let predicate = if predicate.ndim() == 0 {
+        predicate.broadcast(IxDyn(shape))
+    } else {
+        Some(predicate.view())
+    };
+    let predicate = predicate
+        .filter(|view| view.shape() == shape && case_true.shape() == shape)
+        .ok_or_else(|| {
+            PyValueError::new_err(
+                "select_n requires the cases to have the same shape, and the predicate to be a \
+                 scalar or to have this shape.",
+            )
+        })?;
+    Ok(Zip::from(&predicate)
         .and(case_false)
         .and(case_true)
         .map_collect(
@@ -140,9 +220,9 @@ mod tests {
         assert_value_eq!(result, F64, array![3.5, 2.5].into_dyn());
     }
 
-    /// The `select_n` primitive raises a `NotImplementedError` for three cases.
+    /// The `select_n` primitive raises a `ValueError` for a boolean predicate with three cases.
     #[test]
-    fn select_n_rejects_three_cases() {
+    fn select_n_rejects_boolean_predicate_with_three_cases() {
         Python::initialize();
         Python::attach(|py| {
             let inputs = [
@@ -152,22 +232,109 @@ mod tests {
                 DynValue::I64(array![3].into_dyn().into()),
             ];
             let error = SelectN.evaluate(&inputs).unwrap_err();
-            assert!(error.is_instance_of::<PyNotImplementedError>(py));
+            assert!(error.is_instance_of::<PyValueError>(py));
         });
     }
 
-    /// The `select_n` primitive raises a `NotImplementedError` for an integer predicate.
+    /// The `select_n` primitive raises a `ValueError` for an equation without operands, and for an
+    /// equation without cases.
     #[test]
-    fn select_n_rejects_integer_predicate() {
+    fn select_n_rejects_missing_operands() {
+        Python::initialize();
+        Python::attach(|py| {
+            let error = SelectN.evaluate(&[]).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+            let predicate = [DynValue::I32(array![0].into_dyn().into())];
+            let error = SelectN.evaluate(&predicate).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+
+    /// The `select_n` primitive raises a `TypeError` for a floating point predicate.
+    #[test]
+    fn select_n_rejects_float_predicate() {
         Python::initialize();
         Python::attach(|py| {
             let inputs = [
-                DynValue::I32(array![1].into_dyn().into()),
+                DynValue::F32(array![1.0].into_dyn().into()),
                 DynValue::I64(array![1].into_dyn().into()),
                 DynValue::I64(array![2].into_dyn().into()),
             ];
             let error = SelectN.evaluate(&inputs).unwrap_err();
-            assert!(error.is_instance_of::<PyNotImplementedError>(py));
+            assert!(error.is_instance_of::<PyTypeError>(py));
+        });
+    }
+
+    /// The `select_n` primitive chooses among three cases with an integer predicate of each
+    /// signedness, and clamps a predicate that is out of range.
+    #[test]
+    fn select_n_selects_among_integer_cases() {
+        let cases = [
+            DynValue::F32(array![1.0f32, 1.0, 1.0, 1.0].into_dyn().into()),
+            DynValue::F32(array![2.0f32, 2.0, 2.0, 2.0].into_dyn().into()),
+            DynValue::F32(array![3.0f32, 3.0, 3.0, 3.0].into_dyn().into()),
+        ];
+        let expected = array![1.0f32, 2.0, 3.0, 3.0].into_dyn();
+        let predicates = [
+            DynValue::I8(array![0i8, 1, 2, 100].into_dyn().into()),
+            DynValue::I16(array![0i16, 1, 2, 100].into_dyn().into()),
+            DynValue::I32(array![0i32, 1, 2, 100].into_dyn().into()),
+            DynValue::I64(array![0i64, 1, 2, 100].into_dyn().into()),
+            DynValue::U8(array![0u8, 1, 2, 100].into_dyn().into()),
+            DynValue::U16(array![0u16, 1, 2, 100].into_dyn().into()),
+            DynValue::U32(array![0u32, 1, 2, 100].into_dyn().into()),
+            DynValue::U64(array![0u64, 1, 2, 100].into_dyn().into()),
+        ];
+        for predicate in predicates {
+            let mut inputs = vec![predicate];
+            inputs.extend(cases.iter().map(DynValue::view));
+            let result = SelectN.evaluate(&inputs).unwrap();
+            assert_value_eq!(result, F32, expected);
+        }
+        let negative = [
+            DynValue::I32(array![-5, 0, 1, 2].into_dyn().into()),
+            cases[0].view(),
+            cases[1].view(),
+            cases[2].view(),
+        ];
+        let result = SelectN.evaluate(&negative).unwrap();
+        assert_value_eq!(result, F32, array![1.0f32, 1.0, 2.0, 3.0].into_dyn());
+    }
+
+    /// The `select_n` primitive broadcasts a scalar predicate, both boolean and integer.
+    #[test]
+    fn select_n_broadcasts_scalar_predicate() {
+        let boolean = [
+            DynValue::Bool(ndarray::arr0(true).into_dyn().into()),
+            DynValue::I32(array![1, 2].into_dyn().into()),
+            DynValue::I32(array![3, 4].into_dyn().into()),
+        ];
+        let result = SelectN.evaluate(&boolean).unwrap();
+        assert_value_eq!(result, I32, array![3, 4].into_dyn());
+        let integer = [
+            DynValue::I32(ndarray::arr0(1).into_dyn().into()),
+            DynValue::I32(array![1, 2].into_dyn().into()),
+            DynValue::I32(array![3, 4].into_dyn().into()),
+            DynValue::I32(array![5, 6].into_dyn().into()),
+        ];
+        let result = SelectN.evaluate(&integer).unwrap();
+        assert_value_eq!(result, I32, array![3, 4].into_dyn());
+    }
+
+    /// The `select_n` primitive raises a `ValueError` when an integer predicate and the cases
+    /// have different shapes.
+    #[test]
+    fn select_n_rejects_mismatched_integer_predicate_shape() {
+        Python::initialize();
+        Python::attach(|py| {
+            let inputs = [
+                DynValue::I32(array![0, 1, 0].into_dyn().into()),
+                DynValue::I32(array![1, 2].into_dyn().into()),
+                DynValue::I32(array![3, 4].into_dyn().into()),
+                DynValue::I32(array![5, 6].into_dyn().into()),
+            ];
+            let error = SelectN.evaluate(&inputs).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
         });
     }
 
