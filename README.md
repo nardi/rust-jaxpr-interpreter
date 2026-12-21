@@ -33,7 +33,7 @@ For `ojx.filter_jit`, also install Equinox, for example with the `equinox` extra
 pip install "oxijax[equinox] @ git+https://github.com/nardi/rust-jaxpr-interpreter"
 ```
 
-oxijax needs JAX 0.9 and Python 3.11 or later.
+oxijax needs JAX 0.10 and Python 3.11 or later.
 
 ## Usage
 

@@ -49,17 +49,20 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyDynArray<'py> {
     type Error = PyErr;
 
     fn extract(object: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
-        // JAX represents literals with a few custom scalar and array types. Some (like
-        // TypedNdArray) act as empty iterators and must be converted with their `__array__`
-        // method, while others (like TypedInt) have no `__array__` method. Both cases become a
-        // NumPy array with the dtype of the object, so that a weakly typed literal does not have
-        // the platform default dtype.
+        // JAX represents literals with a few custom scalar and array types, or with Python scalars.
+        // Some (like TypedNdArray) act as empty iterators and must be converted with their
+        // `__array__` method, while others (like TypedInt) have no `__array__` method. Both cases
+        // become a NumPy array with the dtype of the object, so that a weakly typed literal does
+        // not have the platform default dtype.
         let array_object = match object.getattr("__array__") {
             Ok(array_method) => array_method.call0()?,
             Err(_) => {
                 let numpy = object.py().import("numpy")?;
-                let dtype = object.getattr("dtype")?;
-                numpy.getattr("asarray")?.call1((object, dtype))?
+                // A Python scalar such as `True` has no dtype, so NumPy chooses it.
+                match object.getattr("dtype") {
+                    Ok(dtype) => numpy.getattr("asarray")?.call1((object, dtype))?,
+                    Err(_) => numpy.getattr("asarray")?.call1((object,))?,
+                }
             }
         };
 
