@@ -1,0 +1,230 @@
+//! Contains the elementwise loops that run with the widest vector instructions of the CPU.
+//!
+//! The loops are plain Rust code. The `pulp` crate selects the instruction set when a loop starts,
+//! for example AVX2 or AVX-512. It compiles the loop body for each instruction set, so the compiler
+//! can vectorize the body. A loop body vectorizes only if it has no branches that skip work and no
+//! call to a library function. The kernels in `math` follow this rule.
+//!
+//! The loops are in this module because the choice of the instruction set must be made outside the
+//! loop body. A call from inside a loop would end the vectorization.
+
+pub mod math;
+
+use std::mem::MaybeUninit;
+
+use ndarray::{ArrayD, CowArray, IxDyn};
+use pulp::{Arch, Simd, WithSimd};
+
+/// Number of elements that `map_elements_with_fallback` processes before it checks for elements
+/// that need the fallback. A chunk of 4 byte elements fits in the L1 cache of the CPU.
+const FALLBACK_CHUNK_SIZE: usize = 2048;
+
+/// Append the items of `items` to `output`, without writing the new memory twice.
+///
+/// The loop does not call `Vec::extend`. The compiler does not inline `Vec::extend` into a loop
+/// that `pulp` compiled for a vector instruction set. It would then not use the vector instructions
+/// of the CPU.
+#[inline(always)]
+fn append_items<Output>(output: &mut Vec<Output>, items: impl ExactSizeIterator<Item = Output>) {
+    output.reserve(items.len());
+    let mut written = 0;
+    for (slot, item) in output.spare_capacity_mut().iter_mut().zip(items) {
+        MaybeUninit::write(slot, item);
+        written += 1;
+    }
+    // SAFETY: The loop initialized the first `written` elements of the spare capacity. `reserve`
+    // made the spare capacity at least as long as the number of items.
+    unsafe { output.set_len(output.len() + written) };
+}
+
+/// Loop that applies a function to each element of a slice.
+struct MapSlice<'a, Input, Function> {
+    input: &'a [Input],
+    function: Function,
+}
+
+impl<Input: Copy, Output, Function: Fn(Input) -> Output> WithSimd
+    for MapSlice<'_, Input, Function>
+{
+    type Output = Vec<Output>;
+
+    // The inlining puts the loop into the function that `pulp` compiles for the instruction set.
+    #[inline(always)]
+    fn with_simd<S: Simd>(self, _simd: S) -> Vec<Output> {
+        let mut output = Vec::with_capacity(self.input.len());
+        append_items(
+            &mut output,
+            self.input.iter().map(|&input| (self.function)(input)),
+        );
+        output
+    }
+}
+
+/// Loop that applies a function to each pair of elements of two slices of the same length.
+struct ZipSlices<'a, Left, Right, Function> {
+    left: &'a [Left],
+    right: &'a [Right],
+    function: Function,
+}
+
+impl<Left: Copy, Right: Copy, Output, Function: Fn(Left, Right) -> Output> WithSimd
+    for ZipSlices<'_, Left, Right, Function>
+{
+    type Output = Vec<Output>;
+
+    #[inline(always)]
+    fn with_simd<S: Simd>(self, _simd: S) -> Vec<Output> {
+        let pairs = self.left.iter().zip(self.right);
+        let mut output = Vec::with_capacity(self.left.len());
+        append_items(
+            &mut output,
+            pairs.map(|(&left, &right)| (self.function)(left, right)),
+        );
+        output
+    }
+}
+
+/// A loop that applies a vectorizable function to a slice, and then applies a scalar fallback to
+/// the elements for which `needs_fallback` returns `true`.
+struct MapSliceWithFallback<'a, Element, Function, Predicate, Fallback> {
+    input: &'a [Element],
+    function: Function,
+    needs_fallback: Predicate,
+    fallback: Fallback,
+}
+
+impl<
+    Element: Copy,
+    Function: Fn(Element) -> Element,
+    Predicate: Fn(Element) -> bool,
+    Fallback: Fn(Element) -> Element,
+> WithSimd for MapSliceWithFallback<'_, Element, Function, Predicate, Fallback>
+{
+    type Output = Vec<Element>;
+
+    #[inline(always)]
+    fn with_simd<S: Simd>(self, _simd: S) -> Vec<Element> {
+        let mut output = Vec::with_capacity(self.input.len());
+        for input_chunk in self.input.chunks(FALLBACK_CHUNK_SIZE) {
+            let chunk_start = output.len();
+            append_items(
+                &mut output,
+                input_chunk.iter().map(|&input| (self.function)(input)),
+            );
+            // The non-short-circuit `|=` keeps this loop free of branches, so it vectorizes. The
+            // scalar loop below runs only for the chunks that contain an element for the fallback.
+            let mut any_element_needs_fallback = false;
+            for &input in input_chunk {
+                any_element_needs_fallback |= (self.needs_fallback)(input);
+            }
+            if any_element_needs_fallback {
+                let output_chunk = &mut output[chunk_start..];
+                for (output, &input) in output_chunk.iter_mut().zip(input_chunk) {
+                    if (self.needs_fallback)(input) {
+                        *output = (self.fallback)(input);
+                    }
+                }
+            }
+        }
+        output
+    }
+}
+
+/// Create an array with the shape `shape` that owns `data`.
+fn create_array<Output>(shape: &[usize], data: Vec<Output>) -> ArrayD<Output> {
+    ArrayD::from_shape_vec(IxDyn(shape), data).expect("The data has one element for each index.")
+}
+
+/// Apply `function` to each element of `array`.
+///
+/// An array in the standard layout is mapped by a loop that is vectorized for the CPU. Other
+/// arrays, for example a transposed view, are mapped by an ordinary iterator.
+pub fn map_elements<Input, Output>(
+    array: &CowArray<Input, IxDyn>,
+    function: impl Fn(Input) -> Output,
+) -> ArrayD<Output>
+where
+    Input: Copy,
+{
+    let Some(input) = array.as_slice() else {
+        return array.mapv(function);
+    };
+    let output = Arch::new().dispatch(MapSlice { input, function });
+    create_array(array.shape(), output)
+}
+
+/// Apply `function` to each element of `array`, and then apply `fallback` to the elements for
+/// which `needs_fallback` returns `true`.
+///
+/// Some functions are vectorizable for most inputs but need a slow scalar function for a few
+/// inputs. An example is `sin`, which needs it for a large argument. The result of `function` for
+/// these elements is not used, so it can be any value.
+pub fn map_elements_with_fallback<Element>(
+    array: &CowArray<Element, IxDyn>,
+    function: impl Fn(Element) -> Element,
+    needs_fallback: impl Fn(Element) -> bool,
+    fallback: impl Fn(Element) -> Element,
+) -> ArrayD<Element>
+where
+    Element: Copy,
+{
+    let Some(input) = array.as_slice() else {
+        return array.mapv(|element| {
+            if needs_fallback(element) {
+                fallback(element)
+            } else {
+                function(element)
+            }
+        });
+    };
+    let output = Arch::new().dispatch(MapSliceWithFallback {
+        input,
+        function,
+        needs_fallback,
+        fallback,
+    });
+    create_array(array.shape(), output)
+}
+
+/// Apply `function` to each pair of elements of two arrays. The arrays have the same shape, or one
+/// array has a single element and at most as many dimensions as the other. Return `None` for other
+/// operands, which need a broadcast.
+pub fn zip_elements<Left, Right, Output>(
+    left: &CowArray<Left, IxDyn>,
+    right: &CowArray<Right, IxDyn>,
+    function: &impl Fn(Left, Right) -> Output,
+) -> Option<ArrayD<Output>>
+where
+    Left: Copy,
+    Right: Copy,
+{
+    let left_slice = left.as_slice()?;
+    let right_slice = right.as_slice()?;
+    if left.shape() == right.shape() {
+        let output = Arch::new().dispatch(ZipSlices {
+            left: left_slice,
+            right: right_slice,
+            function,
+        });
+        return Some(create_array(left.shape(), output));
+    }
+    // A right operand with one element and no more dimensions than the left operand broadcasts to
+    // the shape of the left operand. The same holds with the operands exchanged.
+    if right_slice.len() == 1 && right.ndim() <= left.ndim() {
+        let scalar = right_slice[0];
+        let output = Arch::new().dispatch(MapSlice {
+            input: left_slice,
+            function: |element| function(element, scalar),
+        });
+        return Some(create_array(left.shape(), output));
+    }
+    if left_slice.len() == 1 && left.ndim() <= right.ndim() {
+        let scalar = left_slice[0];
+        let output = Arch::new().dispatch(MapSlice {
+            input: right_slice,
+            function: |element| function(scalar, element),
+        });
+        return Some(create_array(right.shape(), output));
+    }
+    None
+}
