@@ -1,16 +1,18 @@
 [package]
-name = "rust-jaxpr-interpreter"
+name = "oxijax"
 version = "0.1.0"
 edition = "2024"
 description = "Rust-based interpreter for JAX functions"
 readme = "README.md"
+license-file = "LICENSE.md"
+rust-version = "1.97"
 
 [lib]
-name = "rust_jaxpr_interpreter"
-crate-type = ["cdylib"]
+name = "oxijax"
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-enum_dispatch = "0.3.13"
+num-traits = "0.2"
 ndarray = "0.17.2"
 numpy = "0.28.0"
 pyo3 = "0.28.2"

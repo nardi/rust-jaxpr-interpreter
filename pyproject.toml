@@ -3,16 +3,54 @@ requires = ["maturin>=1.12,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "rust-jaxpr-interpreter"
+name = "oxijax"
+description = "Evaluate JAX functions with a Jaxpr interpreter written in Rust."
+readme = "README.md"
 requires-python = ">=3.11"
+license = { file = "LICENSE.md" }
 classifiers = [
     "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
     "Programming Language :: Python :: Implementation :: CPython",
-    "Programming Language :: Python :: Implementation :: PyPy",
+    "Topic :: Scientific/Engineering",
 ]
-dynamic = ["version", "description", "readme"]
-dependencies = ["jax>=0.4.13", "numpy>=2.4.2"]
+dynamic = ["version"]
+dependencies = ["jax>=0.9,<0.10", "numpy>=2.0"]
+
 [project.optional-dependencies]
-tests = ["pytest", "optimistix"]
+equinox = ["equinox>=0.13"]
+
+[dependency-groups]
+dev = [
+    "maturin>=1.12,<2.0",
+    "pytest>=8",
+    "coverage>=7.6",
+    "ruff>=0.9",
+    "presmod==0.1.0",
+    "equinox>=0.13",
+    "optimistix>=0.0.10",
+]
+
 [tool.maturin]
-python-source = "python"
+module-name = "oxijax._native"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["."]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.presmod]
+package = "oxijax"
+test-root = "tests"
+
+[tool.presmod.lint]
+include = ["oxijax/**/*.py", "tests/**/*.py"]
+
+[tool.presmod.lint.per-path-rules]
+"tests/primitives/**" = { PM006 = "off" }
+"tests/examples/**" = { PM006 = "off" }
