@@ -1,6 +1,7 @@
 //! The primitives that create an array from several operands or from a shape.
 
 use ndarray::{ArrayD, Axis, CowArray, IxDyn, Slice as AxisSlice};
+use num_complex::Complex;
 use pyo3::{PyResult, prelude::*, types::PyDict};
 
 use super::create_invalid_parameter_error;
@@ -265,6 +266,20 @@ impl Iota {
             DType::F64 => {
                 DynValue::F64(create_index_array(shape, dimension, |index| index as f64)?.into())
             }
+            DType::F16 => DynValue::F16(
+                create_index_array(shape, dimension, |index| half::f16::from_f64(index as f64))?
+                    .into(),
+            ),
+            DType::BF16 => DynValue::BF16(
+                create_index_array(shape, dimension, |index| half::bf16::from_f64(index as f64))?
+                    .into(),
+            ),
+            DType::C64 => DynValue::C64(
+                create_index_array(shape, dimension, |index| Complex::from(index as f32))?.into(),
+            ),
+            DType::C128 => DynValue::C128(
+                create_index_array(shape, dimension, |index| Complex::from(index as f64))?.into(),
+            ),
             DType::Bool => {
                 return Err(create_invalid_parameter_error(
                     "iota",

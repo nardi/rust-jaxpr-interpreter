@@ -4,6 +4,7 @@
 //! inserts `convert_element_type` equations during tracing. The exception is `pow`, whose exponent
 //! can be an integer of any dtype when the base is a float.
 
+use num_complex::Complex;
 use num_traits::{AsPrimitive, Float};
 use pyo3::PyResult;
 
@@ -45,6 +46,8 @@ pub enum BinaryOperation {
     /// The `nextafter` primitive, which returns the next float after the first operand in the
     /// direction of the second operand.
     NextAfter,
+    /// The `complex` primitive, which joins the real and imaginary parts into complex numbers.
+    Complex,
     /// The `shift_left` primitive, which shifts integers to the left.
     ShiftLeft,
     /// The `shift_right_arithmetic` primitive, which shifts integers to the right and fills with
@@ -78,6 +81,7 @@ impl BinaryOperation {
             "pow" => Some(BinaryOperation::Pow),
             "atan2" => Some(BinaryOperation::Atan2),
             "nextafter" => Some(BinaryOperation::NextAfter),
+            "complex" => Some(BinaryOperation::Complex),
             "shift_left" => Some(BinaryOperation::ShiftLeft),
             "shift_right_arithmetic" => Some(BinaryOperation::ShiftRightArithmetic),
             "shift_right_logical" => Some(BinaryOperation::ShiftRightLogical),
@@ -107,6 +111,7 @@ impl BinaryOperation {
             BinaryOperation::Pow => "pow",
             BinaryOperation::Atan2 => "atan2",
             BinaryOperation::NextAfter => "nextafter",
+            BinaryOperation::Complex => "complex",
             BinaryOperation::ShiftLeft => "shift_left",
             BinaryOperation::ShiftRightArithmetic => "shift_right_arithmetic",
             BinaryOperation::ShiftRightLogical => "shift_right_logical",
@@ -121,16 +126,16 @@ impl BinaryOperation {
         let name = self.name();
         match self {
             BinaryOperation::Add => dispatch_elementwise_binary!(name, left, right, {
-                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] => |a, b| a.xla_add(b),
+                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, C64, C128] => |a, b| a.xla_add(b),
             }),
             BinaryOperation::Sub => dispatch_elementwise_binary!(name, left, right, {
-                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] => |a, b| a.xla_sub(b),
+                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, C64, C128] => |a, b| a.xla_sub(b),
             }),
             BinaryOperation::Mul => dispatch_elementwise_binary!(name, left, right, {
-                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] => |a, b| a.xla_mul(b),
+                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, C64, C128] => |a, b| a.xla_mul(b),
             }),
             BinaryOperation::Div => dispatch_elementwise_binary!(name, left, right, {
-                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] => |a, b| a.xla_div(b),
+                [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, C64, C128] => |a, b| a.xla_div(b),
             }),
             BinaryOperation::Rem => dispatch_elementwise_binary!(name, left, right, {
                 [I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] => |a, b| a.xla_rem(b),
@@ -156,11 +161,11 @@ impl BinaryOperation {
                 [Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] => |a, b| a <= b,
             }),
             BinaryOperation::Eq => dispatch_elementwise_binary_into!(name, left, right, Bool, {
-                [Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] => |a, b| a == b,
+                [Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, C64, C128] => |a, b| a == b,
             }),
             // NaN is not equal to any value, including itself, so `a != b` is true for NaN.
             BinaryOperation::Ne => dispatch_elementwise_binary_into!(name, left, right, Bool, {
-                [Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64] => |a, b| a != b,
+                [Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, C64, C128] => |a, b| a != b,
             }),
             // The Rust `&` and `|` operators are logical on booleans and bitwise on integers, as
             // the JAX `and` and `or` primitives are.
@@ -182,6 +187,15 @@ impl BinaryOperation {
             BinaryOperation::NextAfter => dispatch_elementwise_binary!(name, left, right, {
                 [F32, F64] => |a, b| a.xla_next_after(b),
             }),
+            BinaryOperation::Complex => match (left, right) {
+                (DynValue::F32(real), DynValue::F32(imaginary)) => Ok(DynValue::C64(
+                    broadcast_zip(name, real, imaginary, Complex::new)?.into(),
+                )),
+                (DynValue::F64(real), DynValue::F64(imaginary)) => Ok(DynValue::C128(
+                    broadcast_zip(name, real, imaginary, Complex::new)?.into(),
+                )),
+                (left, right) => Err(create_unsupported_dtypes_error(name, left, right)),
+            },
             BinaryOperation::ShiftLeft => dispatch_elementwise_binary!(name, left, right, {
                 [I8, I16, I32, I64, U8, U16, U32, U64] => |a, b| a.xla_shift_left(b),
             }),
@@ -249,13 +263,21 @@ where
 /// The base is a float. The exponent is either a float of the same type or an integer of any
 /// dtype. Other combinations raise `TypeError`.
 fn evaluate_pow<'r>(name: &str, left: &DynValue, right: &DynValue) -> PyResult<DynValue<'r>> {
-    evaluate_pow_for_each_dtype!(
-        name,
-        left,
-        right,
-        [F32, F64],
-        [I8, I16, I32, I64, U8, U16, U32, U64]
-    )
+    match (left, right) {
+        (DynValue::C64(base), DynValue::C64(exponent)) => Ok(DynValue::C64(
+            broadcast_zip(name, base, exponent, |a, b| a.powc(b))?.into(),
+        )),
+        (DynValue::C128(base), DynValue::C128(exponent)) => Ok(DynValue::C128(
+            broadcast_zip(name, base, exponent, |a, b| a.powc(b))?.into(),
+        )),
+        _ => evaluate_pow_for_each_dtype!(
+            name,
+            left,
+            right,
+            [F32, F64],
+            [I8, I16, I32, I64, U8, U16, U32, U64]
+        ),
+    }
 }
 
 /// Match the operands of `pow` on their dtypes. A float base takes an exponent of the same float
@@ -520,5 +542,20 @@ mod tests {
         let right = DynValue::F32(array![f32::NAN, 1.0].into_dyn().into());
         let result = BinaryOperation::Ne.evaluate(&left, &right).unwrap();
         assert_value_eq!(result, Bool, array![true, false].into_dyn());
+    }
+
+    /// The `complex` operation raises a `TypeError` for operands that are not two floats of the
+    /// same width.
+    #[test]
+    fn complex_rejects_mixed_operands() {
+        Python::initialize();
+        Python::attach(|py| {
+            let left = DynValue::F32(array![1.0f32].into_dyn().into());
+            let right = DynValue::F64(array![1.0f64].into_dyn().into());
+            let error = BinaryOperation::Complex
+                .evaluate(&left, &right)
+                .unwrap_err();
+            assert!(error.is_instance_of::<PyTypeError>(py));
+        });
     }
 }
