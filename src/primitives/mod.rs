@@ -9,6 +9,7 @@
 mod arg_reduction;
 mod arithmetic;
 mod binary;
+mod callback;
 mod clamp;
 mod construction;
 mod control_flow;
@@ -41,9 +42,10 @@ use crate::dtype::DynValue;
 
 pub use arg_reduction::ArgReduction;
 pub use binary::BinaryOperation;
+pub use callback::Callback;
 pub use clamp::Clamp;
 pub use construction::{Concatenate, Iota, Pad, Stack};
-pub use control_flow::{Cond, While};
+pub use control_flow::{Cond, Scan, While};
 pub use conversion::{BitcastConvertType, ConvertElementType};
 pub use cumulative::Cumulative;
 pub use dot_general::DotGeneral;
@@ -105,6 +107,8 @@ pub enum Primitive {
     Identity(Identity),
     While(While),
     Cond(Cond),
+    Scan(Scan),
+    Callback(Callback),
     Call(Call),
     CustomLinearSolve(CustomLinearSolve),
     PlatformIndex(PlatformIndex),
@@ -178,11 +182,14 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         "add_any" => Ok(Primitive::Binary(BinaryOperation::Add)),
         "while" => Ok(Primitive::While(While::parse(parameters)?)),
         "cond" => Ok(Primitive::Cond(Cond::parse(parameters)?)),
+        "scan" => Ok(Primitive::Scan(Scan::parse(parameters)?)),
         "custom_linear_solve" => {
             CustomLinearSolve::parse(parameters).map(Primitive::CustomLinearSolve)
         }
         "platform_index" => PlatformIndex::parse(parameters).map(Primitive::PlatformIndex),
-        "jit" | "custom_jvp_call" => Ok(Primitive::Call(Call::parse(name, parameters)?)),
+        "jit" | "closed_call" | "remat2" | "custom_jvp_call" | "custom_vjp_call" | "composite" => {
+            Ok(Primitive::Call(Call::parse(name, parameters)?))
+        }
         _ => Err(PyNotImplementedError::new_err(format!(
             "The primitive `{name}` is not supported by oxijax."
         ))),
@@ -232,6 +239,8 @@ impl Primitive {
             Primitive::Identity(_) => input_count,
             Primitive::While(while_loop) => while_loop.output_count(input_count),
             Primitive::Cond(cond) => cond.output_count(),
+            Primitive::Scan(scan) => scan.output_count(),
+            Primitive::Callback(callback) => callback.output_count(),
             Primitive::Call(call) => call.output_count(),
             Primitive::CustomLinearSolve(solve) => solve.output_count(),
             Primitive::PlatformIndex(_) => 1,
@@ -346,6 +355,8 @@ impl Primitive {
             Primitive::Identity(identity) => identity.evaluate(inputs),
             Primitive::While(while_loop) => while_loop.evaluate(inputs),
             Primitive::Cond(cond) => cond.evaluate(inputs),
+            Primitive::Scan(scan) => scan.evaluate(inputs),
+            Primitive::Callback(callback) => callback.evaluate(inputs),
             Primitive::Call(call) => call.evaluate(inputs),
             Primitive::CustomLinearSolve(solve) => solve.evaluate(inputs),
             Primitive::PlatformIndex(platform) => Ok(vec![platform.evaluate()]),

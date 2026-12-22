@@ -18,7 +18,7 @@ use crate::dtype::{DType, DynValue, with_dtypes};
 use crate::jaxpr::{
     AbstractValue, Atom, ClosedJaxpr, Equation, InputVariable, Jaxpr, VariableIndex,
 };
-use crate::primitives::parse_primitive;
+use crate::primitives::{Call, Callback, Primitive, parse_primitive};
 
 /// Define `PyDynArray`, with one variant for each dtype in `with_dtypes`.
 macro_rules! define_py_dyn_array {
@@ -89,7 +89,7 @@ pub fn parse_owned_value(object: &Bound<'_, PyAny>) -> PyResult<DynValue<'static
 }
 
 /// Read the shape and dtype of a JAX `ShapedArray`.
-fn parse_abstract_value(object: &Bound<'_, PyAny>) -> PyResult<AbstractValue> {
+pub fn parse_abstract_value(object: &Bound<'_, PyAny>) -> PyResult<AbstractValue> {
     let shape: Vec<usize> = object.getattr("shape")?.extract()?;
     let dtype: DType = object.getattr("dtype")?.extract()?;
     Ok(AbstractValue {
@@ -148,6 +148,23 @@ pub fn parse_jaxpr(object: &Bound<'_, PyAny>) -> PyResult<Jaxpr> {
         variable_count: numbering.indices.len(),
     })
 }
+
+/// The names of the primitives that the parser replaces with a call of the Jaxpr that
+/// `oxijax._lowering.lower_equation` returns.
+///
+/// These primitives come from Equinox and Lineax. They have no primitive-specific code in the
+/// interpreter, because their `impl` rule traces ordinary JAX operations.
+const LOWERED_PRIMITIVES: [&str; 9] = [
+    "linear_solve",
+    "vprim",
+    "unvmap_any",
+    "unvmap_max",
+    "unvmap_all",
+    "maybe_set",
+    "select_if_vmap",
+    "announce_jaxpr",
+    "noinline",
+];
 
 /// The mapping from the JAX `Var` objects in one Jaxpr to variable indices.
 ///
@@ -217,7 +234,23 @@ impl VariableNumbering {
     fn parse_equation(&mut self, equation: &Bound<'_, PyAny>) -> PyResult<Equation> {
         let primitive_name: String = equation.getattr("primitive")?.getattr("name")?.extract()?;
         let parameters = equation.getattr("params")?.cast_into::<PyDict>()?;
-        let primitive = parse_primitive(&primitive_name, &parameters)?;
+        let primitive = if LOWERED_PRIMITIVES.contains(&primitive_name.as_str()) {
+            let lowered = equation
+                .py()
+                .import("oxijax._lowering")?
+                .getattr("lower_equation")?
+                .call1((equation,))?;
+            Primitive::Call(Call {
+                callee: parse_closed_jaxpr(&lowered)?,
+            })
+        } else {
+            let primitive_object = equation.getattr("primitive")?;
+            let callback = Callback::parse(&primitive_name, &primitive_object, &parameters)?;
+            match callback {
+                Some(callback) => Primitive::Callback(callback),
+                None => parse_primitive(&primitive_name, &parameters)?,
+            }
+        };
         let inputs = self.parse_atoms(&equation.getattr("invars")?)?;
         let outputs = equation
             .getattr("outvars")?
