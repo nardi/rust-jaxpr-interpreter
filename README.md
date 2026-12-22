@@ -151,6 +151,16 @@ arrays.
   slice is inside the operand. The `iota` primitive creates arrays of indices.
 - Selection and control flow: `select_n` with a boolean predicate and two cases or an
   integer predicate and any number of cases, `while` and `cond`.
+- The `dot_general` primitive, for `float32`, `float64` and the integer dtypes, with the
+  `preferred_element_type` parameter. The floating point products use
+  [faer](https://github.com/sarah-quinones/faer-rs).
+- Linear algebra primitives for `float32` and `float64`: `cholesky`, `triangular_solve`,
+  `lu`, `lu_pivots_to_permutation`, `qr`, `householder_product`, `eigh` and `svd`. They
+  treat the last two dimensions as a matrix and the other dimensions as batch
+  dimensions. The `eigh` and `svd` primitives do not support the parameters
+  `subset_by_index` and `algorithm`. The `qr` primitive does not support pivoting.
+- The `custom_linear_solve` primitive, which evaluates only its solver, and the
+  `platform_index` primitive, which selects the branch for the CPU.
 - Higher-order primitives that evaluate another Jaxpr: `jit` and `custom_jvp_call`.
 
 ### Limits
@@ -164,9 +174,14 @@ arrays.
   `sin`, `cos` and `tan`, arguments with a magnitude above 8192 (`float32`) or 1048576
   (`float64`) use the C library. The kernels use the widest vector instruction set
   that the CPU supports, selected at run time.
+- The signs of the vectors that `qr`, `eigh` and `svd` return can differ from the XLA
+  results. The products `Q R`, `U S V^T` and `V diag(w) V^T` are equal up to rounding
+  errors. The `cholesky` primitive returns NaN for a matrix that is not positive
+  definite, like XLA does.
 - A program that contains another primitive raises `NotImplementedError`. For example,
-  [Optimistix](https://github.com/patrick-kidger/optimistix) needs linear algebra and
-  indexing primitives, and primitives that Equinox defines.
+  [Optimistix](https://github.com/patrick-kidger/optimistix) needs indexing primitives
+  such as `gather`, and primitives that Equinox and Lineax define, such as
+  `linear_solve`.
 
 ### Next steps
 
