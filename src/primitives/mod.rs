@@ -23,6 +23,7 @@ mod lu;
 mod matrix;
 mod orthogonal;
 mod precision;
+mod random;
 mod reduction;
 mod selection;
 mod shape;
@@ -55,6 +56,7 @@ pub use indexing::{Gather, Scatter};
 pub use lu::{Lu, LuPivotsToPermutation};
 pub use orthogonal::{HouseholderProduct, Qr};
 pub use precision::ReducePrecision;
+pub use random::{Iota2x32Shape, Threefry2x32};
 pub use reduction::Reduction;
 pub use selection::SelectN;
 pub use shape::{BroadcastInDim, Reshape, Reverse, Squeeze, Tile, Transpose};
@@ -112,6 +114,8 @@ pub enum Primitive {
     Call(Call),
     CustomLinearSolve(CustomLinearSolve),
     PlatformIndex(PlatformIndex),
+    Threefry2x32(Threefry2x32),
+    Iota2x32Shape(Iota2x32Shape),
 }
 
 /// Map a JAX primitive name and its parameters to a `Primitive`.
@@ -175,6 +179,8 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         "stack" => Ok(Primitive::Stack(Stack::parse(parameters)?)),
         "pad" => Ok(Primitive::Pad(Pad::parse(parameters)?)),
         "iota" => Ok(Primitive::Iota(Iota::parse(parameters)?)),
+        "threefry2x32" => Ok(Primitive::Threefry2x32(Threefry2x32)),
+        "iota_2x32_shape" => Ok(Primitive::Iota2x32Shape(Iota2x32Shape::parse(parameters)?)),
         "select_n" => Ok(Primitive::SelectN(SelectN)),
         "clamp" => Ok(Primitive::Clamp(Clamp)),
         // JAX emits `add_any` when it accumulates gradients. The interpreter evaluates it as
@@ -244,6 +250,7 @@ impl Primitive {
             Primitive::Call(call) => call.output_count(),
             Primitive::CustomLinearSolve(solve) => solve.output_count(),
             Primitive::PlatformIndex(_) => 1,
+            Primitive::Threefry2x32(_) | Primitive::Iota2x32Shape(_) => 2,
         }
     }
 
@@ -360,6 +367,8 @@ impl Primitive {
             Primitive::Call(call) => call.evaluate(inputs),
             Primitive::CustomLinearSolve(solve) => solve.evaluate(inputs),
             Primitive::PlatformIndex(platform) => Ok(vec![platform.evaluate()]),
+            Primitive::Threefry2x32(hash) => hash.evaluate(inputs),
+            Primitive::Iota2x32Shape(counters) => counters.evaluate(inputs),
         }
     }
 }

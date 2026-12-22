@@ -13,6 +13,7 @@ import jax
 import jax.core
 import numpy as np
 
+from ._keys import is_key_dtype
 from .interpreter import PreparedJaxpr
 
 __all__ = [
@@ -127,7 +128,7 @@ class TracedComputation:
         traced function returns.
         """
         arguments = [
-            np.asarray(leaf, dtype=dtype)
+            leaf if is_key_dtype(dtype) else np.asarray(leaf, dtype=dtype)
             for leaf, dtype in zip(leaves, self.input_dtypes, strict=True)
         ]
         outputs = self.prepared_jaxpr.evaluate(*arguments)
