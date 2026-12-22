@@ -11,7 +11,7 @@
 pub mod math;
 pub mod threefry;
 
-pub use threefry::hash_pairs;
+pub use threefry::{hash_pair, hash_pairs};
 
 use std::mem::MaybeUninit;
 
