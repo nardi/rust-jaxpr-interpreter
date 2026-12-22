@@ -10,11 +10,15 @@ import pytest
 import oxijax as ojx
 
 
-def _check_matches_jax(f, *args, enable_x64: bool = False, absolute_tolerance: float = 1e-8):
-    """Trace `f` on `args`, evaluate the resulting Jaxpr with both JAX and the Rust interpreter,
-    and assert that the outputs are equal. When `enable_x64` is set, tracing and the reference
-    evaluation run in 64 bit mode so that 64 bit inputs match the Jaxpr type annotations.
-    `absolute_tolerance` is the absolute tolerance for floating point outputs."""
+def _check_matches_jax(
+    f, *args, enable_x64: bool = False, absolute_tolerance: float = 1e-8, exact: bool = False
+):
+    """Assert that JAX and the Rust interpreter return equal outputs for the Jaxpr of `f` on `args`.
+
+    When `enable_x64` is set, tracing and the reference evaluation run in 64 bit mode so that 64 bit
+    inputs match the Jaxpr type annotations. `absolute_tolerance` is the absolute tolerance for
+    floating point outputs. When `exact` is set, floating point outputs must have the same bits,
+    which distinguishes -0.0 from 0.0."""
     context = jax.enable_x64() if enable_x64 else contextlib.nullcontext()
     with context:
         closed_jaxpr = jax.make_jaxpr(f)(*args)
@@ -25,7 +29,10 @@ def _check_matches_jax(f, *args, enable_x64: bool = False, absolute_tolerance: f
     for actual, reference in zip(y, y_ref, strict=True):
         reference = np.asarray(reference)
         assert actual.dtype == reference.dtype
-        if np.issubdtype(actual.dtype, np.floating):
+        if exact:
+            assert actual.shape == reference.shape
+            assert actual.tobytes() == reference.tobytes()
+        elif np.issubdtype(actual.dtype, np.floating):
             # The transcendental functions in oxijax and XLA can differ by a few units in the last
             # place. Floating point outputs are therefore compared with a small tolerance.
             assert np.allclose(actual, reference, atol=absolute_tolerance, equal_nan=True)

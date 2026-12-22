@@ -29,20 +29,20 @@ def test_reference_evaluation(reference_evaluation: None) -> None:
 
     The outputs are NumPy arrays, as with the Rust interpreter.
     """
-    add_range = jit(lambda x: x + jnp.arange(3.0))
-    y = add_range(np.ones(3, dtype=np.float32))
+    spectrum = jit(lambda x: jnp.abs(jnp.fft.rfft(x)))
+    y = spectrum(np.ones(4, dtype=np.float32))
     assert isinstance(y, np.ndarray)
-    np.testing.assert_allclose(y, [1.0, 2.0, 3.0])
+    np.testing.assert_allclose(y, [4.0, 0.0, 0.0], atol=1e-6)
 
 
 def test_setting_change_after_compilation() -> None:
     """A change to the setting applies to a function that is already compiled."""
-    add_range = jit(lambda x: x + jnp.arange(3.0))
+    spectrum = jit(lambda x: jnp.fft.rfft(x))
     x = np.ones(3, dtype=np.float32)
     config.reference_evaluation = True
     try:
-        add_range(x)
+        spectrum(x)
     finally:
         config.reference_evaluation = False
-    with pytest.raises(NotImplementedError, match="iota"):
-        add_range(x)
+    with pytest.raises(NotImplementedError, match="fft"):
+        spectrum(x)

@@ -459,6 +459,56 @@ macro_rules! dispatch_all {
     };
 }
 
+/// Evaluate an expression on the arrays inside a slice of `DynValue`s that all have the same dtype.
+/// The result is a `DynValue` of that dtype.
+///
+/// The body receives a `Vec` of references to the arrays, in the order of the slice. An empty
+/// slice raises `ValueError`, and a slice with mixed dtypes raises `TypeError`.
+macro_rules! dispatch_all_same_dtype {
+    ($values:expr, |$arrays:ident| $body:expr) => {
+        $crate::dtype::dispatch_all_same_dtype!(
+            @arms $values, $arrays, $body,
+            [Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64]
+        )
+    };
+    (@arms $values:expr, $arrays:ident, $body:expr, [$($variant:ident),+]) => {{
+        let values: &[$crate::dtype::DynValue] = $values;
+        match values.first() {
+            None => Err(::pyo3::exceptions::PyValueError::new_err(
+                "The primitive expects at least one operand.",
+            )),
+            $(Some($crate::dtype::DynValue::$variant(_)) => {
+                let mut collected = Vec::with_capacity(values.len());
+                let mut mismatch = None;
+                for value in values {
+                    match value {
+                        $crate::dtype::DynValue::$variant(array) => collected.push(array),
+                        other => {
+                            mismatch = Some(other.dtype().name());
+                            break;
+                        }
+                    }
+                }
+                match mismatch {
+                    Some(other_name) => Err(::pyo3::exceptions::PyTypeError::new_err(format!(
+                        "The operands have the different dtypes `{}` and `{}`.",
+                        values[0].dtype().name(),
+                        other_name
+                    ))),
+                    None => {
+                        let $arrays = collected;
+                        ($body).map(|array| {
+                            $crate::dtype::DynValue::$variant(array.into())
+                        })
+                    }
+                }
+            })+
+        }
+    }};
+}
+
+pub(crate) use dispatch_all_same_dtype;
+
 pub(crate) use dispatch_all;
 pub(crate) use dispatch_elementwise_binary;
 pub(crate) use dispatch_elementwise_binary_into;

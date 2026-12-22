@@ -9,6 +9,7 @@
 mod arithmetic;
 mod binary;
 mod clamp;
+mod construction;
 mod control_flow;
 mod conversion;
 mod higher_order;
@@ -16,6 +17,7 @@ mod identity;
 mod reduction;
 mod selection;
 mod shape;
+mod slicing;
 mod unary;
 
 use pyo3::{
@@ -28,13 +30,15 @@ use crate::dtype::DynValue;
 
 pub use binary::BinaryOperation;
 pub use clamp::Clamp;
+pub use construction::{Concatenate, Iota, Pad, Stack};
 pub use control_flow::{Cond, While};
 pub use conversion::{BitcastConvertType, ConvertElementType};
 pub use higher_order::Call;
 pub use identity::Identity;
 pub use reduction::Reduction;
 pub use selection::SelectN;
-pub use shape::BroadcastInDim;
+pub use shape::{BroadcastInDim, Reshape, Reverse, Squeeze, Tile, Transpose};
+pub use slicing::{DynamicSlice, DynamicUpdateSlice, Split, StaticSlice};
 pub use unary::UnaryOperation;
 
 /// A primitive with its parameters.
@@ -46,6 +50,19 @@ pub enum Primitive {
     BitcastConvertType(BitcastConvertType),
     Reduction(Reduction),
     BroadcastInDim(BroadcastInDim),
+    Reshape(Reshape),
+    Squeeze(Squeeze),
+    Transpose(Transpose),
+    Reverse(Reverse),
+    Tile(Tile),
+    StaticSlice(StaticSlice),
+    Split(Split),
+    DynamicSlice(DynamicSlice),
+    DynamicUpdateSlice(DynamicUpdateSlice),
+    Concatenate(Concatenate),
+    Stack(Stack),
+    Pad(Pad),
+    Iota(Iota),
     SelectN(SelectN),
     Clamp(Clamp),
     Identity(Identity),
@@ -78,6 +95,19 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         "broadcast_in_dim" => Ok(Primitive::BroadcastInDim(BroadcastInDim::parse(
             parameters,
         )?)),
+        "reshape" => Ok(Primitive::Reshape(Reshape::parse(parameters)?)),
+        "squeeze" => Ok(Primitive::Squeeze(Squeeze::parse(parameters)?)),
+        "transpose" => Ok(Primitive::Transpose(Transpose::parse(parameters)?)),
+        "rev" => Ok(Primitive::Reverse(Reverse::parse(parameters)?)),
+        "tile" => Ok(Primitive::Tile(Tile::parse(parameters)?)),
+        "slice" => Ok(Primitive::StaticSlice(StaticSlice::parse(parameters)?)),
+        "split" => Ok(Primitive::Split(Split::parse(parameters)?)),
+        "dynamic_slice" => Ok(Primitive::DynamicSlice(DynamicSlice::parse(parameters)?)),
+        "dynamic_update_slice" => Ok(Primitive::DynamicUpdateSlice(DynamicUpdateSlice)),
+        "concatenate" => Ok(Primitive::Concatenate(Concatenate::parse(parameters)?)),
+        "stack" => Ok(Primitive::Stack(Stack::parse(parameters)?)),
+        "pad" => Ok(Primitive::Pad(Pad::parse(parameters)?)),
+        "iota" => Ok(Primitive::Iota(Iota::parse(parameters)?)),
         "select_n" => Ok(Primitive::SelectN(SelectN)),
         "clamp" => Ok(Primitive::Clamp(Clamp)),
         // JAX emits `add_any` when it accumulates gradients. The interpreter evaluates it as
@@ -102,8 +132,21 @@ impl Primitive {
             | Primitive::BitcastConvertType(_)
             | Primitive::Reduction(_)
             | Primitive::BroadcastInDim(_)
+            | Primitive::Reshape(_)
+            | Primitive::Squeeze(_)
+            | Primitive::Transpose(_)
+            | Primitive::Reverse(_)
+            | Primitive::Tile(_)
+            | Primitive::StaticSlice(_)
+            | Primitive::DynamicSlice(_)
+            | Primitive::DynamicUpdateSlice(_)
+            | Primitive::Concatenate(_)
+            | Primitive::Stack(_)
+            | Primitive::Pad(_)
+            | Primitive::Iota(_)
             | Primitive::SelectN(_)
             | Primitive::Clamp(_) => 1,
+            Primitive::Split(split) => split.output_count(),
             Primitive::Identity(_) => input_count,
             Primitive::While(while_loop) => while_loop.output_count(input_count),
             Primitive::Cond(cond) => cond.output_count(),
@@ -138,6 +181,26 @@ impl Primitive {
             Primitive::BroadcastInDim(broadcast) => {
                 Ok(vec![broadcast.evaluate(read_single_input(inputs)?)?])
             }
+            Primitive::Reshape(reshape) => Ok(vec![reshape.evaluate(read_single_input(inputs)?)?]),
+            Primitive::Squeeze(squeeze) => Ok(vec![squeeze.evaluate(read_single_input(inputs)?)?]),
+            Primitive::Transpose(transpose) => {
+                Ok(vec![transpose.evaluate(read_single_input(inputs)?)?])
+            }
+            Primitive::Reverse(reverse) => Ok(vec![reverse.evaluate(read_single_input(inputs)?)?]),
+            Primitive::Tile(tile) => Ok(vec![tile.evaluate(read_single_input(inputs)?)?]),
+            Primitive::StaticSlice(slice) => Ok(vec![slice.evaluate(read_single_input(inputs)?)?]),
+            Primitive::Split(split) => split.evaluate(read_single_input(inputs)?),
+            Primitive::DynamicSlice(slice) => Ok(vec![slice.evaluate(inputs)?]),
+            Primitive::DynamicUpdateSlice(update) => Ok(vec![update.evaluate(inputs)?]),
+            Primitive::Concatenate(concatenate) => Ok(vec![concatenate.evaluate(inputs)?]),
+            Primitive::Stack(stack) => Ok(vec![stack.evaluate(inputs)?]),
+            Primitive::Pad(pad) => Ok(vec![pad.evaluate(inputs)?]),
+            Primitive::Iota(iota) => {
+                if !inputs.is_empty() {
+                    return Err(create_input_count_error(0, inputs.len()));
+                }
+                Ok(vec![iota.evaluate()?])
+            }
             Primitive::SelectN(select) => Ok(vec![select.evaluate(inputs)?]),
             Primitive::Clamp(clamp) => {
                 let [lower, value, upper] = inputs else {
@@ -151,6 +214,27 @@ impl Primitive {
             Primitive::Call(call) => call.evaluate(inputs),
         }
     }
+}
+
+/// Copy a view into a new array with the standard (row-major) layout.
+fn copy_to_standard_layout<T>(view: ndarray::ArrayViewD<'_, T>) -> ndarray::ArrayD<T>
+where
+    T: Clone,
+{
+    // The conversion of an empty view with permuted or reversed axes fails an internal check in
+    // debug builds of `ndarray`. An empty result is created directly.
+    if view.is_empty() {
+        return ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(view.shape()), Vec::new())
+            .expect("An empty array has a valid layout.");
+    }
+    view.as_standard_layout().into_owned()
+}
+
+/// Create the `ValueError` for a parameter or an operand that is not valid for a primitive.
+fn create_invalid_parameter_error(primitive: &str, message: String) -> PyErr {
+    PyValueError::new_err(format!(
+        "The primitive `{primitive}` received invalid input. {message}"
+    ))
 }
 
 /// Return the only input value of a primitive with one operand.
@@ -354,5 +438,50 @@ mod tests {
             let error = primitive.evaluate(&inputs).unwrap_err();
             assert!(error.is_instance_of::<PyValueError>(py));
         });
+    }
+
+    /// The `evaluate` method of `iota` raises `ValueError` when the equation has an input.
+    #[test]
+    fn primitive_evaluate_rejects_iota_with_input() {
+        Python::initialize();
+        Python::attach(|py| {
+            let primitive = Primitive::Iota(Iota {
+                dtype: DType::I32,
+                shape: Box::new([2]),
+                dimension: 0,
+            });
+            let inputs = [DynValue::F32(array![1.0].into_dyn().into())];
+            let error = primitive.evaluate(&inputs).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+
+    /// The `output_count` method of `split` equals the number of parts.
+    #[test]
+    fn output_count_of_split_equals_part_count() {
+        let primitive = Primitive::Split(Split {
+            sizes: Box::new([1, 2, 3]),
+            axis: 0,
+        });
+        assert_eq!(primitive.output_count(1), 3);
+    }
+
+    /// The `evaluate` method creates the outputs of `split` and `iota`.
+    #[test]
+    fn primitive_evaluate_dispatches_split_and_iota() {
+        let split = Primitive::Split(Split {
+            sizes: Box::new([1, 2]),
+            axis: 0,
+        });
+        let input = DynValue::I32(array![1, 2, 3].into_dyn().into());
+        let parts = split.evaluate(&[input]).unwrap();
+        assert_value_eq!(parts[1], I32, array![2, 3].into_dyn());
+        let iota = Primitive::Iota(Iota {
+            dtype: DType::I32,
+            shape: Box::new([3]),
+            dimension: 0,
+        });
+        let values = iota.evaluate(&[]).unwrap();
+        assert_value_eq!(values[0], I32, array![0, 1, 2].into_dyn());
     }
 }
