@@ -6,10 +6,13 @@
 //! rule to another Jaxpr, or compiles the primitive with XLA. If both fail, the parser raises
 //! `NotImplementedError` before any evaluation.
 
+mod arithmetic;
 mod binary;
+mod clamp;
 mod control_flow;
 mod conversion;
 mod higher_order;
+mod identity;
 mod reduction;
 mod selection;
 mod shape;
@@ -24,9 +27,11 @@ use pyo3::{
 use crate::dtype::DynValue;
 
 pub use binary::BinaryOperation;
+pub use clamp::Clamp;
 pub use control_flow::{Cond, While};
-pub use conversion::ConvertElementType;
+pub use conversion::{BitcastConvertType, ConvertElementType};
 pub use higher_order::Call;
+pub use identity::Identity;
 pub use reduction::Reduction;
 pub use selection::SelectN;
 pub use shape::BroadcastInDim;
@@ -38,9 +43,12 @@ pub enum Primitive {
     Unary(UnaryOperation),
     Binary(BinaryOperation),
     ConvertElementType(ConvertElementType),
+    BitcastConvertType(BitcastConvertType),
     Reduction(Reduction),
     BroadcastInDim(BroadcastInDim),
     SelectN(SelectN),
+    Clamp(Clamp),
+    Identity(Identity),
     While(While),
     Cond(Cond),
     Call(Call),
@@ -57,14 +65,24 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
     if let Some(reduction) = Reduction::parse(name, parameters)? {
         return Ok(Primitive::Reduction(reduction));
     }
+    if let Some(identity) = Identity::parse(name) {
+        return Ok(Primitive::Identity(identity));
+    }
     match name {
         "convert_element_type" => Ok(Primitive::ConvertElementType(ConvertElementType::parse(
+            parameters,
+        )?)),
+        "bitcast_convert_type" => Ok(Primitive::BitcastConvertType(BitcastConvertType::parse(
             parameters,
         )?)),
         "broadcast_in_dim" => Ok(Primitive::BroadcastInDim(BroadcastInDim::parse(
             parameters,
         )?)),
         "select_n" => Ok(Primitive::SelectN(SelectN)),
+        "clamp" => Ok(Primitive::Clamp(Clamp)),
+        // JAX emits `add_any` when it accumulates gradients. The interpreter evaluates it as
+        // `add`, so the error messages for it name `add`.
+        "add_any" => Ok(Primitive::Binary(BinaryOperation::Add)),
         "while" => Ok(Primitive::While(While::parse(parameters)?)),
         "cond" => Ok(Primitive::Cond(Cond::parse(parameters)?)),
         "jit" | "custom_jvp_call" => Ok(Primitive::Call(Call::parse(name, parameters)?)),
@@ -81,9 +99,12 @@ impl Primitive {
             Primitive::Unary(_)
             | Primitive::Binary(_)
             | Primitive::ConvertElementType(_)
+            | Primitive::BitcastConvertType(_)
             | Primitive::Reduction(_)
             | Primitive::BroadcastInDim(_)
-            | Primitive::SelectN(_) => 1,
+            | Primitive::SelectN(_)
+            | Primitive::Clamp(_) => 1,
+            Primitive::Identity(_) => input_count,
             Primitive::While(while_loop) => while_loop.output_count(input_count),
             Primitive::Cond(cond) => cond.output_count(),
             Primitive::Call(call) => call.output_count(),
@@ -108,6 +129,9 @@ impl Primitive {
             Primitive::ConvertElementType(conversion) => {
                 Ok(vec![conversion.evaluate(read_single_input(inputs)?)])
             }
+            Primitive::BitcastConvertType(bitcast) => {
+                Ok(vec![bitcast.evaluate(read_single_input(inputs)?)?])
+            }
             Primitive::Reduction(reduction) => {
                 Ok(vec![reduction.evaluate(read_single_input(inputs)?)?])
             }
@@ -115,6 +139,13 @@ impl Primitive {
                 Ok(vec![broadcast.evaluate(read_single_input(inputs)?)?])
             }
             Primitive::SelectN(select) => Ok(vec![select.evaluate(inputs)?]),
+            Primitive::Clamp(clamp) => {
+                let [lower, value, upper] = inputs else {
+                    return Err(create_input_count_error(3, inputs.len()));
+                };
+                Ok(vec![clamp.evaluate(lower, value, upper)?])
+            }
+            Primitive::Identity(identity) => identity.evaluate(inputs),
             Primitive::While(while_loop) => while_loop.evaluate(inputs),
             Primitive::Cond(cond) => cond.evaluate(inputs),
             Primitive::Call(call) => call.evaluate(inputs),
@@ -193,6 +224,18 @@ mod tests {
         });
     }
 
+    /// The `parse_primitive` function raises a `KeyError` when `bitcast_convert_type` lacks its
+    /// dtype.
+    #[test]
+    fn parse_primitive_rejects_missing_bitcast_convert_type_dtype() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            let error = parse_primitive("bitcast_convert_type", &parameters).unwrap_err();
+            assert!(error.is_instance_of::<pyo3::exceptions::PyKeyError>(py));
+        });
+    }
+
     /// The `parse_primitive` function raises a `KeyError` when `broadcast_in_dim` lacks its shape.
     #[test]
     fn parse_primitive_rejects_missing_broadcast_in_dim_shape() {
@@ -235,6 +278,79 @@ mod tests {
         Python::attach(|py| {
             let primitive = Primitive::Binary(BinaryOperation::Add);
             let inputs = [DynValue::F32(array![1.0].into_dyn().into())];
+            let error = primitive.evaluate(&inputs).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+
+    /// The `parse_primitive` function maps `add_any` to the `add` operation.
+    #[test]
+    fn parse_primitive_maps_add_any_to_add() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            let primitive = parse_primitive("add_any", &parameters).unwrap();
+            assert!(matches!(primitive, Primitive::Binary(BinaryOperation::Add)));
+        });
+    }
+
+    /// The `parse_primitive` function maps `bitcast_convert_type` and reads its target dtype.
+    #[test]
+    fn parse_primitive_reads_bitcast_convert_type_dtype() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            parameters.set_item("new_dtype", "uint32").unwrap();
+            let primitive = parse_primitive("bitcast_convert_type", &parameters).unwrap();
+            assert!(matches!(
+                primitive,
+                Primitive::BitcastConvertType(BitcastConvertType {
+                    new_dtype: DType::U32
+                })
+            ));
+        });
+    }
+
+    /// The `parse_primitive` function maps each identity primitive to the `Identity` variant.
+    #[test]
+    fn parse_primitive_maps_identity_primitives() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            for name in [
+                "stop_gradient",
+                "optimization_barrier",
+                "nonbatchable",
+                "nondifferentiable_backward",
+                "nontraceable",
+            ] {
+                let primitive = parse_primitive(name, &parameters).unwrap();
+                assert!(matches!(primitive, Primitive::Identity(_)));
+            }
+        });
+    }
+
+    /// The `output_count` method of an identity primitive equals the number of inputs.
+    #[test]
+    fn output_count_of_identity_equals_input_count() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            let primitive = parse_primitive("optimization_barrier", &parameters).unwrap();
+            assert_eq!(primitive.output_count(3), 3);
+        });
+    }
+
+    /// The `evaluate` method of `clamp` raises `ValueError` for two inputs.
+    #[test]
+    fn primitive_evaluate_rejects_clamp_with_two_inputs() {
+        Python::initialize();
+        Python::attach(|py| {
+            let primitive = Primitive::Clamp(Clamp);
+            let inputs = [
+                DynValue::F32(array![1.0].into_dyn().into()),
+                DynValue::F32(array![2.0].into_dyn().into()),
+            ];
             let error = primitive.evaluate(&inputs).unwrap_err();
             assert!(error.is_instance_of::<PyValueError>(py));
         });
