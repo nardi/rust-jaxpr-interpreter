@@ -132,8 +132,13 @@ mod tests {
     use ndarray::arr1;
     use pyo3::ffi::c_str;
 
-    use super::*;
+    use super::Callback;
+    use crate::dtype::DynValue;
     use crate::dtype::{DType, assert_value_eq};
+    use crate::jaxpr::AbstractValue;
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::Python;
+    use pyo3::types::PyDict;
 
     /// Create a `Callback` that calls the Python function `source` and declares one `float32`
     /// result with the shape `[2]`.

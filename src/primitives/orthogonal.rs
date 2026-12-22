@@ -173,9 +173,14 @@ fn compute_product_stack<T: Real>(
 mod tests {
     //! Tests for the `qr` and `householder_product` primitives.
 
-    use super::*;
+    use super::{HouseholderProduct, Qr};
+    use crate::dtype::DynValue;
     use ndarray::array;
+    use pyo3::PyResult;
+    use pyo3::exceptions::PyNotImplementedError;
     use pyo3::exceptions::{PyTypeError, PyValueError};
+    use pyo3::prelude::{PyDictMethods, Python};
+    use pyo3::types::PyDict;
 
     /// Check that a result is an error of the given exception type.
     fn assert_error<T: std::fmt::Debug, E: pyo3::type_object::PyTypeInfo>(result: PyResult<T>) {

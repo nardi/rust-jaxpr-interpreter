@@ -70,7 +70,8 @@ impl Identity {
 mod tests {
     //! Tests for the primitives that return their operands unchanged.
 
-    use super::*;
+    use super::Identity;
+    use crate::dtype::DynValue;
     use crate::dtype::assert_value_eq;
     use ndarray::array;
     use pyo3::Python;

@@ -268,7 +268,7 @@ fn transform_axis<T: PlannedFloat>(array: &mut ArrayD<Complex<T>>, axis: usize, 
 }
 
 /// Map the integer value of the JAX enum `FftType` to a kind.
-fn parse_fft_kind(code: i64) -> PyResult<FftKind> {
+pub(crate) fn parse_fft_kind(code: i64) -> PyResult<FftKind> {
     match code {
         0 => Ok(FftKind::Forward),
         1 => Ok(FftKind::Inverse),
@@ -284,8 +284,16 @@ fn parse_fft_kind(code: i64) -> PyResult<FftKind> {
 mod tests {
     //! Tests for the `fft` primitive.
 
-    use super::*;
+    use super::{
+        Fft, FftKind, PARALLEL_ELEMENT_THRESHOLD, PlannedFloat, parse_fft_kind, transform_axis,
+    };
+    use crate::dtype::DynValue;
+    use ndarray::{ArrayD, IxDyn};
+    use num_complex::Complex;
     use pyo3::exceptions::PyTypeError;
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::Python;
+    use std::sync::Arc;
 
     /// Builds a complex array whose elements are the integers from 1.
     fn counting_array(shape: &[usize]) -> DynValue<'static> {

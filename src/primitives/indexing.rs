@@ -1173,7 +1173,12 @@ fn combine_run<T: Scattered>(operation: ScatterOperation, target: &mut [T], upda
 mod tests {
     //! Tests for the gather and scatter primitives.
 
-    use super::*;
+    use super::{
+        ArrayD, Cow, CowArray, DynValue, FillValue, Gather, GatherDimensionNumbers, IndexArray,
+        IndexMode, Indexable, IntoPyObject, IxDyn, PyAnyMethods, PyBool, PyDict, PyDictMethods,
+        PyNotImplementedError, PyResult, PyTypeError, Python, Scatter, ScatterDimensionNumbers,
+        ScatterOperation, Scattered, compute_row_major_strides, read_in_standard_layout,
+    };
     use crate::dtype::assert_value_eq;
     use crate::primitives::Primitive;
     use ndarray::array;
@@ -1459,7 +1464,7 @@ mod tests {
     /// The combinations on `bool` follow the type `PRED` of XLA.
     #[test]
     fn bool_combinations_follow_pred() {
-        use ScatterOperation::*;
+        use super::ScatterOperation::{Add, Maximum, Minimum, Multiply, Replace, Subtract};
         assert!(bool::combine(Replace, false, true));
         assert!(bool::combine(Add, false, true));
         assert!(!bool::combine(Subtract, true, true));

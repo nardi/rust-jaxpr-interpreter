@@ -22,7 +22,7 @@ type Key = [u32; 2];
 /// The way in which a key is split and bits are drawn, which is the setting
 /// `jax_threefry_partitionable` of JAX.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyScheme {
+pub(crate) enum KeyScheme {
     /// Each key or counter is hashed on its own, so the result does not depend on the count.
     Partitionable,
     /// The counters of all keys are hashed together, so the keys depend on the count.
@@ -297,7 +297,9 @@ mod tests {
 
     use ndarray::{ArrayD, IxDyn, array};
 
-    use super::*;
+    use super::{KeyScheme, RandomGamma};
+    use crate::dtype::DynValue;
+    use pyo3::prelude::Python;
 
     /// Create a `random_gamma` primitive with the given settings.
     fn primitive(log_space: bool, scheme: KeyScheme) -> RandomGamma {

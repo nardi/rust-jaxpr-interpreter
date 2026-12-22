@@ -369,9 +369,12 @@ impl ProductLayout {
 mod tests {
     //! Tests for the `dot_general` primitive.
 
-    use super::*;
+    use super::DotGeneral;
+    use crate::dtype::DynValue;
     use ndarray::array;
+    use pyo3::PyResult;
     use pyo3::exceptions::{PyTypeError, PyValueError};
+    use pyo3::prelude::Python;
 
     /// Check that a result is an error of the given exception type.
     fn assert_error<T: std::fmt::Debug, E: pyo3::type_object::PyTypeInfo>(result: PyResult<T>) {

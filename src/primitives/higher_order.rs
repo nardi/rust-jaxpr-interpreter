@@ -146,20 +146,19 @@ impl PlatformIndex {
 mod tests {
     //! Tests for the primitives that call a nested Jaxpr once.
 
-    use super::*;
+    use super::{Call, CustomLinearSolve, PlatformIndex};
+    use crate::jaxpr::ClosedJaxpr;
     use crate::jaxpr::Jaxpr;
+    use crate::test_support::create_empty_open_jaxpr;
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::Python;
+    use pyo3::types::{PyDict, PyDictMethods};
 
     /// A `Call` evaluates its nested Jaxpr, and `PlatformIndex` selects the entry for the CPU.
     #[test]
     fn call_evaluates_the_callee_and_platform_index_selects_cpu() {
         let callee = ClosedJaxpr {
-            jaxpr: Jaxpr {
-                constant_variables: Box::new([]),
-                argument_variables: Box::new([]),
-                outputs: Box::new([]),
-                equations: Box::new([]),
-                variable_count: 0,
-            },
+            jaxpr: Jaxpr::new(Box::new([]), Box::new([]), Box::new([]), Box::new([]), 0),
             constants: Box::new([]),
         };
         let call = Call { callee };
@@ -170,6 +169,19 @@ mod tests {
         assert_eq!(value.dtype(), crate::dtype::DType::I32);
     }
 
+    /// An open Jaxpr, which `remat2` has in JAX 0.10 and JAX 0.11, is parsed without constants.
+    #[test]
+    fn call_parses_an_open_jaxpr() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            let jaxpr = create_empty_open_jaxpr(py);
+            parameters.set_item("jaxpr", jaxpr).unwrap();
+            let call = Call::parse("remat2", &parameters).unwrap();
+            assert!(call.callee.constants.is_empty());
+        });
+    }
+
     /// An equation with fewer inputs than the solver needs raises a `ValueError`.
     #[test]
     fn custom_linear_solve_checks_input_count() {
@@ -177,13 +189,7 @@ mod tests {
             skipped_constant_count: 1,
             solve_constant_count: 1,
             solve: ClosedJaxpr {
-                jaxpr: Jaxpr {
-                    constant_variables: Box::new([]),
-                    argument_variables: Box::new([]),
-                    outputs: Box::new([]),
-                    equations: Box::new([]),
-                    variable_count: 0,
-                },
+                jaxpr: Jaxpr::new(Box::new([]), Box::new([]), Box::new([]), Box::new([]), 0),
                 constants: Box::new([]),
             },
         };

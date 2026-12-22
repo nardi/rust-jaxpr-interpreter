@@ -130,8 +130,10 @@ impl Iota2x32Shape {
 mod tests {
     //! Tests for the random number primitives.
 
-    use super::*;
+    use super::{Iota2x32Shape, Threefry2x32};
+    use crate::dtype::DynValue;
     use ndarray::{arr0, array};
+    use pyo3::prelude::Python;
 
     /// Create a `uint32` array value from a vector.
     fn words(values: &[u32]) -> DynValue<'static> {

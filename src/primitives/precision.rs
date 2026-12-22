@@ -91,7 +91,7 @@ define_reduce_precision!(reduce_precision_f64, f64, u64, 11, 52);
 mod tests {
     //! Tests for the `reduce_precision` primitive.
 
-    use super::*;
+    use super::{DynValue, PyDict, PyDictMethods, Python, ReducePrecision};
     use ndarray::array;
 
     /// The `parse` method reads the bit counts and rejects zero exponent bits.

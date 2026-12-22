@@ -28,7 +28,7 @@ use crate::dtype::{
     dispatch_elementwise_unary_into, dispatch_elementwise_unary_with_fallback,
 };
 use crate::parse::parse_parameter;
-use crate::simd::math::VectorizableFloat;
+use crate::simd::VectorizableFloat;
 
 /// An elementwise primitive with one operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -537,7 +537,7 @@ fn evaluate_integer_pow<'r>(exponent: i32, value: &DynValue) -> PyResult<DynValu
 /// Return `1` for a positive float, `-1` for a negative float, and the input itself otherwise.
 ///
 /// The input itself is a zero with its sign or a NaN, so the result keeps both.
-fn evaluate_float_sign<T: Float>(element: T) -> T {
+pub(crate) fn evaluate_float_sign<T: Float>(element: T) -> T {
     if element > T::zero() {
         T::one()
     } else if element < T::zero() {
@@ -655,11 +655,14 @@ pub(super) fn refine_erf_inv(element: f64, estimate: f64) -> f64 {
 
 /// Compute the digamma function, the derivative of the log gamma function, in double precision.
 ///
-/// The result is NaN for zero, for a negative integer and for NaN. Negative inputs use the
-/// reflection formula, and positive inputs shift to at least 10 with the recurrence before the
-/// asymptotic series.
+/// The result is negative infinity for zero, and NaN for a negative integer and for NaN. Negative
+/// inputs use the reflection formula, and positive inputs shift to at least 10 with the recurrence
+/// before the asymptotic series.
 pub(super) fn evaluate_digamma(element: f64) -> f64 {
-    if element <= 0.0 && element == element.floor() {
+    if element == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if element < 0.0 && element == element.floor() {
         return f64::NAN;
     }
     if element < 0.0 {
@@ -700,10 +703,20 @@ fn evaluate_digamma_asymptotic(element: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Tests for the elementwise primitives with one operand.
+
+    use super::{
+        RoundingMethod, UnaryOperation, evaluate_digamma, evaluate_erf_inv, evaluate_float_sign,
+        refine_erf_inv,
+    };
     use crate::dtype::assert_value_eq;
+    use crate::dtype::{DType, DynValue};
     use ndarray::array;
+    use num_complex::Complex;
     use pyo3::exceptions::PyTypeError;
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::{PyDictMethods, Python};
+    use pyo3::types::PyDict;
 
     /// The `integer_pow` operation raises each `int32` element to the exponent.
     #[test]
@@ -864,8 +877,8 @@ mod tests {
     /// The `evaluate_digamma` function returns NaN at the poles and the reflection for negatives.
     #[test]
     fn digamma_poles_and_reflection() {
-        assert!(evaluate_digamma(0.0).is_nan());
-        assert!(evaluate_digamma(-0.0).is_nan());
+        assert_eq!(evaluate_digamma(0.0), f64::NEG_INFINITY);
+        assert_eq!(evaluate_digamma(-0.0), f64::NEG_INFINITY);
         assert!(evaluate_digamma(-2.0).is_nan());
         assert!(evaluate_digamma(f64::NEG_INFINITY).is_nan());
         assert!((evaluate_digamma(1.0) + 0.577_215_664_901_532_9).abs() < 1e-14);

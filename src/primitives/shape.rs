@@ -307,10 +307,7 @@ impl Tile {
 
 /// Repeat an array `repetitions[i]` times along axis `i`. The output element at index `j` is the
 /// input element at index `j` modulo the axis size.
-fn tile<T>(array: &CowArray<T, IxDyn>, repetitions: &[usize]) -> PyResult<ArrayD<T>>
-where
-    T: Clone,
-{
+fn tile<T: Clone>(array: &CowArray<T, IxDyn>, repetitions: &[usize]) -> PyResult<ArrayD<T>> {
     if repetitions.len() != array.ndim() {
         return Err(create_invalid_parameter_error(
             "tile",
@@ -340,9 +337,16 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Tests for the primitives that change the shape of an array.
+
+    use super::{BroadcastInDim, Reshape, Reverse, Squeeze, Tile, Transpose};
+    use crate::dtype::DynValue;
     use crate::dtype::assert_value_eq;
     use ndarray::array;
+    use ndarray::{ArrayD, IxDyn};
+    use pyo3::PyResult;
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::Python;
 
     /// The `broadcast_in_dim` primitive repeats a vector along a new leading axis.
     #[test]

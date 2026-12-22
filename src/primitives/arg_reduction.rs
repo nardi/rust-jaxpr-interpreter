@@ -136,7 +136,11 @@ fn is_preferred<T: Copy + PartialOrd>(operation: ArgOperation, candidate: T, cur
 
 /// Find the position of the extreme element in each lane along an axis. A lane that contains a
 /// NaN ends at its first NaN.
-fn find_extreme<T>(array: &CowArray<T, IxDyn>, axis: usize, operation: ArgOperation) -> ArrayD<i64>
+pub(crate) fn find_extreme<T>(
+    array: &CowArray<T, IxDyn>,
+    axis: usize,
+    operation: ArgOperation,
+) -> ArrayD<i64>
 where
     T: Copy + PartialOrd,
 {
@@ -186,9 +190,14 @@ fn find_extreme_in_slice<T: Copy + PartialOrd>(lane: &[T], operation: ArgOperati
 mod tests {
     //! Tests for the `argmax` and `argmin` primitives.
 
-    use super::*;
+    use super::{ArgOperation, ArgReduction, find_extreme};
     use crate::dtype::assert_value_eq;
+    use crate::dtype::{DType, DynValue};
     use ndarray::array;
+    use ndarray::{ArrayD, CowArray, IxDyn};
+    use pyo3::exceptions::PyTypeError;
+    use pyo3::prelude::{Bound, PyDictMethods, Python};
+    use pyo3::types::PyDict;
 
     /// Create the parameters of an `argmax` equation.
     fn argmax_parameters<'py>(

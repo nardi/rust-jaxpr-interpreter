@@ -341,6 +341,33 @@ def measure_decompositions() -> tuple[float, float]:
         )
 
 
+def measure_general_decompositions() -> tuple[float, float]:
+    """Time an eigendecomposition, a Schur decomposition, a Hessenberg reduction and a
+    tridiagonal solve of 128 by 128 `float64` matrices."""
+    rng = np.random.default_rng(0)
+    matrix = rng.normal(size=(128, 128))
+    diagonals = rng.normal(size=(3, 128))
+    diagonals[1] += 8.0
+
+    def decompose(general, lower, diagonal, upper):
+        """Compute the decompositions."""
+        return (
+            jnp.linalg.eig(general),
+            jax.scipy.linalg.schur(general),
+            jax.lax.linalg.hessenberg(general),
+            jax.lax.linalg.tridiagonal_solve(lower, diagonal, upper, general),
+        )
+
+    arguments = (matrix, *diagonals)
+    with jax.enable_x64():
+        oxijax_function = ojx.jit(decompose)
+        jax_function = jax.jit(decompose)
+        return (
+            measure_median(lambda: oxijax_function(*arguments), 3),
+            measure_median(lambda: jax.block_until_ready(jax_function(*arguments)), 3),
+        )
+
+
 FIRST_CALL_SCRIPT = """
 import sys, time
 import numpy as np
@@ -478,6 +505,12 @@ TARGETS = (
         "Decompositions of 256 by 256 `float64` matrices, compared with `jax.jit`",
         1.5,
         measure_decompositions,
+    ),
+    Target(
+        "Eigen, Schur and Hessenberg decompositions and a tridiagonal solve of 128 by 128 "
+        "`float64` matrices, compared with `jax.jit`",
+        1.5,
+        measure_general_decompositions,
     ),
     Target(
         "Uniform and normal draws of 1.1 * 10^6 values and a key split, compared with `jax.jit`",

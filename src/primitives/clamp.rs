@@ -119,7 +119,7 @@ fn clamp_float<T: Float>(lower: T, value: T, upper: T) -> T {
 mod tests {
     //! Tests for the `clamp` primitive.
 
-    use super::*;
+    use super::{Clamp, DynValue, PyTypeError};
     use crate::dtype::assert_value_eq;
     use ndarray::{arr0, array};
     use pyo3::{Python, exceptions::PyValueError};

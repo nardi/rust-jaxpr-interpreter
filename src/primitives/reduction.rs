@@ -258,7 +258,9 @@ fn add_sums_pairwise<T: Float>(sums: &[T]) -> T {
 mod tests {
     //! Tests for the reduction primitives.
 
-    use super::*;
+    use super::{
+        DynValue, Python, Reduction, ReductionOperation, compute_pairwise_sum, fold_chunked,
+    };
     use crate::dtype::assert_value_eq;
     use ndarray::{arr0, array};
     use pyo3::exceptions::PyTypeError;

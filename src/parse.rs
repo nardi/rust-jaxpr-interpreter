@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use numpy::{PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn};
 use pyo3::{
-    exceptions::{PyTypeError, PyValueError},
+    exceptions::{PyNotImplementedError, PyTypeError, PyValueError},
     prelude::*,
     types::PyDict,
 };
@@ -18,7 +18,7 @@ use crate::dtype::{DType, DynValue, with_dtypes};
 use crate::jaxpr::{
     AbstractValue, Atom, ClosedJaxpr, Equation, InputVariable, Jaxpr, VariableIndex,
 };
-use crate::primitives::{Call, Callback, Primitive, parse_primitive};
+use crate::primitives::{Call, Callback, FfiCall, Primitive, XlaCall, parse_primitive};
 
 /// Define `PyDynArray`, with one variant for each dtype in `with_dtypes`.
 macro_rules! define_py_dyn_array {
@@ -88,9 +88,15 @@ pub fn parse_owned_value(object: &Bound<'_, PyAny>) -> PyResult<DynValue<'static
     Ok(array.as_view().into_owned())
 }
 
-/// Return whether a dtype object is the dtype of typed keys, which has an `_impl` attribute.
-pub fn is_key_dtype(dtype: &Bound<'_, PyAny>) -> bool {
-    dtype.hasattr("_impl").unwrap_or(false)
+/// Return the shape of the `uint32` words in one key for the dtype of typed keys, and `None` for
+/// any other dtype.
+fn find_key_word_shape(dtype: &Bound<'_, PyAny>) -> PyResult<Option<Vec<usize>>> {
+    dtype
+        .py()
+        .import("oxijax._compat")?
+        .getattr("find_key_word_shape")?
+        .call1((dtype,))?
+        .extract()
 }
 
 /// Read the shape and dtype of a JAX `ShapedArray`.
@@ -100,11 +106,7 @@ pub fn is_key_dtype(dtype: &Bound<'_, PyAny>) -> bool {
 pub fn parse_abstract_value(object: &Bound<'_, PyAny>) -> PyResult<AbstractValue> {
     let mut shape: Vec<usize> = object.getattr("shape")?.extract()?;
     let dtype_object = object.getattr("dtype")?;
-    let dtype = if is_key_dtype(&dtype_object) {
-        let word_shape: Vec<usize> = dtype_object
-            .getattr("_impl")?
-            .getattr("key_shape")?
-            .extract()?;
+    let dtype = if let Some(word_shape) = find_key_word_shape(&dtype_object)? {
         shape.extend(word_shape);
         DType::U32
     } else {
@@ -158,38 +160,21 @@ pub fn parse_jaxpr(object: &Bound<'_, PyAny>) -> PyResult<Jaxpr> {
         .map(|equation| numbering.parse_equation(&equation?))
         .collect::<PyResult<Box<[Equation]>>>()?;
     let outputs = numbering.parse_atoms(&object.getattr("outvars")?)?;
-    Ok(Jaxpr {
+    Ok(Jaxpr::new(
         constant_variables,
         argument_variables,
         outputs,
         equations,
-        variable_count: numbering.indices.len(),
-    })
+        numbering.indices.len(),
+    ))
 }
-
-/// The names of the primitives that the parser replaces with a call of the Jaxpr that
-/// `oxijax._lowering.lower_equation` returns.
-///
-/// These primitives come from Equinox and Lineax. They have no primitive-specific code in the
-/// interpreter, because their `impl` rule traces ordinary JAX operations.
-const LOWERED_PRIMITIVES: [&str; 9] = [
-    "linear_solve",
-    "vprim",
-    "unvmap_any",
-    "unvmap_max",
-    "unvmap_all",
-    "maybe_set",
-    "select_if_vmap",
-    "announce_jaxpr",
-    "noinline",
-];
 
 /// The names of the primitives that need a different Jaxpr when an operand or a result is a key
 /// array. Their parameters describe the key array and not its words.
 ///
 /// `lower_key_equation` in `oxijax/_keys.py` creates this Jaxpr. It raises `NotImplementedError`
 /// for the primitives that do not support key arrays, such as `gather`.
-const KEY_LOWERED_PRIMITIVES: [&str; 16] = [
+const KEY_LOWERED_PRIMITIVES: [&str; 17] = [
     "random_seed",
     "random_split",
     "random_fold_in",
@@ -206,13 +191,47 @@ const KEY_LOWERED_PRIMITIVES: [&str; 16] = [
     "ne",
     "pad",
     "sort",
+    "unstack",
 ];
+
+/// Return a primitive that computes an equation whose primitive has no native implementation.
+///
+/// The function first creates a call of the Jaxpr that `oxijax._lowering.lower_equation`
+/// returns, which applies the `impl` rule of the primitive. If the lowering fails, the function
+/// creates an `XlaCall`, which runs the primitive with XLA. If both fail, the function returns
+/// `error`, which reports the unsupported primitive. The exception of the lowering is its cause,
+/// and a note contains the exception of the XLA compilation.
+fn lower_unsupported_equation(equation: &Bound<'_, PyAny>, error: PyErr) -> PyResult<Primitive> {
+    let py = equation.py();
+    let lowered = py
+        .import("oxijax._lowering")
+        .and_then(|module| module.getattr("lower_equation"))
+        .and_then(|function| function.call1((equation,)));
+    match lowered {
+        Ok(lowered) => Ok(Primitive::Call(Call {
+            callee: parse_closed_jaxpr(&lowered)?,
+        })),
+        Err(cause) => match XlaCall::parse(equation) {
+            Ok(call) => Ok(Primitive::XlaCall(call)),
+            Err(xla_error) => {
+                error.set_cause(py, Some(cause));
+                error.value(py).call_method1(
+                    "add_note",
+                    (format!(
+                        "The XLA program for the primitive failed: {xla_error}"
+                    ),),
+                )?;
+                Err(error)
+            }
+        },
+    }
+}
 
 /// Return whether an equation has an operand or a result with the dtype of typed keys.
 fn involves_keys(equation: &Bound<'_, PyAny>) -> PyResult<bool> {
     for attribute in ["invars", "outvars"] {
         for variable in equation.getattr(attribute)?.try_iter()? {
-            if is_key_dtype(&variable?.getattr("aval")?.getattr("dtype")?) {
+            if find_key_word_shape(&variable?.getattr("aval")?.getattr("dtype")?)?.is_some() {
                 return Ok(true);
             }
         }
@@ -287,17 +306,13 @@ impl VariableNumbering {
     /// Convert a JAX `JaxprEqn`.
     fn parse_equation(&mut self, equation: &Bound<'_, PyAny>) -> PyResult<Equation> {
         let primitive_name: String = equation.getattr("primitive")?.getattr("name")?.extract()?;
-        let parameters = equation.getattr("params")?.cast_into::<PyDict>()?;
-        let primitive = if LOWERED_PRIMITIVES.contains(&primitive_name.as_str()) {
-            let lowered = equation
-                .py()
-                .import("oxijax._lowering")?
-                .getattr("lower_equation")?
-                .call1((equation,))?;
-            Primitive::Call(Call {
-                callee: parse_closed_jaxpr(&lowered)?,
-            })
-        } else if KEY_LOWERED_PRIMITIVES.contains(&primitive_name.as_str())
+        let parameters = equation
+            .py()
+            .import("oxijax._compat")?
+            .getattr("normalize_parameters")?
+            .call1((&primitive_name, equation.getattr("params")?))?
+            .cast_into::<PyDict>()?;
+        let primitive = if KEY_LOWERED_PRIMITIVES.contains(&primitive_name.as_str())
             && involves_keys(equation)?
         {
             let lowered = equation
@@ -310,10 +325,19 @@ impl VariableNumbering {
             })
         } else {
             let primitive_object = equation.getattr("primitive")?;
-            let callback = Callback::parse(&primitive_name, &primitive_object, &parameters)?;
-            match callback {
-                Some(callback) => Primitive::Callback(callback),
-                None => parse_primitive(&primitive_name, &parameters)?,
+            if let Some(callback) =
+                Callback::parse(&primitive_name, &primitive_object, &parameters)?
+            {
+                Primitive::Callback(callback)
+            } else if let Some(call) = FfiCall::parse(&primitive_name, &parameters)? {
+                Primitive::FfiCall(call)
+            } else {
+                match parse_primitive(&primitive_name, &parameters) {
+                    Err(error) if error.is_instance_of::<PyNotImplementedError>(equation.py()) => {
+                        lower_unsupported_equation(equation, error)?
+                    }
+                    parsed => parsed?,
+                }
             }
         };
         let inputs = self.parse_atoms(&equation.getattr("invars")?)?;
@@ -340,9 +364,15 @@ impl VariableNumbering {
 
 #[cfg(test)]
 mod tests {
+    //! Tests for the conversion from Python Jaxpr objects.
+
     use pyo3::{ffi::c_str, types::PyModule};
 
-    use super::*;
+    use super::{
+        Atom, Bound, PyAny, PyDict, PyDictMethods, PyModuleMethods, PyTypeError, PyValueError,
+        Python, parse_abstract_value, parse_closed_jaxpr, parse_closed_jaxpr_parameter,
+        parse_constants, parse_jaxpr, parse_owned_value, parse_parameter,
+    };
 
     /// Python code that creates objects with the attributes of the JAX Jaxpr types.
     ///
@@ -376,6 +406,7 @@ constant = create_variable()
     fn with_fake_jax(body: impl for<'py> FnOnce(Python<'py>, &Bound<'py, PyModule>)) {
         Python::initialize();
         Python::attach(|py| {
+            crate::test_support::install_fake_compat(py);
             let module =
                 PyModule::from_code(py, FAKE_JAX_CODE, c"fake_jax.py", c"fake_jax").unwrap();
             body(py, &module);
@@ -389,6 +420,59 @@ constant = create_variable()
     ) -> Bound<'py, PyAny> {
         let code = std::ffi::CString::new(expression).unwrap();
         module.py().eval(&code, Some(&module.dict()), None).unwrap()
+    }
+
+    /// The shape and dtype of an abstract value are read from the `shape` and `dtype` attributes.
+    #[test]
+    fn parse_abstract_value_reads_the_shape_and_dtype() {
+        with_fake_jax(|_, module| {
+            let abstract_value = evaluate_expression(module, "x.aval");
+            let abstract_value = parse_abstract_value(&abstract_value).unwrap();
+            assert_eq!(&*abstract_value.shape, &[2]);
+            assert_eq!(abstract_value.dtype, crate::dtype::DType::F32);
+        });
+    }
+
+    /// A parameter is read from the `params` dictionary with the type that the caller names.
+    #[test]
+    fn parse_parameter_reads_a_typed_value_and_reports_a_missing_name() {
+        Python::initialize();
+        Python::attach(|py| {
+            let parameters = PyDict::new(py);
+            parameters.set_item("axis", 3).unwrap();
+            assert_eq!(parse_parameter::<usize>(&parameters, "axis").unwrap(), 3);
+            assert!(parse_parameter::<usize>(&parameters, "missing").is_err());
+        });
+    }
+
+    /// A `ClosedJaxpr` parameter is read from the `params` dictionary.
+    #[test]
+    fn parse_closed_jaxpr_parameter_reads_a_nested_jaxpr() {
+        with_fake_jax(|py, module| {
+            let closed_jaxpr = evaluate_expression(
+                module,
+                "Namespace(jaxpr=create_jaxpr([], [x], [], [x]), consts=[])",
+            );
+            let parameters = PyDict::new(py);
+            parameters.set_item("jaxpr", closed_jaxpr).unwrap();
+            let parsed = parse_closed_jaxpr_parameter(&parameters, "jaxpr").unwrap();
+            assert_eq!(parsed.jaxpr.argument_variables.len(), 1);
+            assert!(parse_closed_jaxpr_parameter(&parameters, "missing").is_err());
+        });
+    }
+
+    /// A sequence of constants is copied into one value for each element.
+    #[test]
+    fn parse_constants_copies_each_element() {
+        with_fake_jax(|_, module| {
+            let constants = evaluate_expression(
+                module,
+                "[np.ones(2, dtype=np.float32), np.zeros(3, dtype=np.int32)]",
+            );
+            let parsed = parse_constants(&constants).unwrap();
+            assert_eq!(parsed.len(), 2);
+            assert_eq!(parsed[1].shape(), &[3]);
+        });
     }
 
     /// Each `Var` has one index, in the order of its first appearance.
@@ -415,28 +499,6 @@ constant = create_variable()
         });
     }
 
-    /// An array of keys has the shape of its words, and the dtype `uint32`.
-    #[test]
-    fn parse_abstract_value_expands_key_arrays() {
-        with_fake_jax(|_, module| {
-            let key_aval = evaluate_expression(
-                module,
-                "Namespace(shape=(3,), dtype=Namespace(_impl=Namespace(key_shape=(2,))))",
-            );
-            let parsed = parse_abstract_value(&key_aval).unwrap();
-            assert_eq!(parsed.shape.as_ref(), [3, 2]);
-            assert_eq!(parsed.dtype, DType::U32);
-            let key_variable = evaluate_expression(
-                module,
-                "create_equation('slice', [Namespace(aval=Namespace(\
-                    shape=(), dtype=Namespace(_impl=1)))], [])",
-            );
-            assert!(involves_keys(&key_variable).unwrap());
-            let plain_variable = evaluate_expression(module, "create_equation('add', [x], [y])");
-            assert!(!involves_keys(&plain_variable).unwrap());
-        });
-    }
-
     /// A literal whose value has a different dtype than its abstract value raises a `TypeError`.
     #[test]
     fn parse_jaxpr_rejects_literal_with_wrong_dtype() {
@@ -460,6 +522,24 @@ constant = create_variable()
             );
             let error = parse_jaxpr(&jaxpr).unwrap_err();
             assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+
+    /// `parse_owned_value` copies a NumPy array into a value with the same dtype and elements.
+    #[test]
+    fn parse_owned_value_copies_a_numpy_array() {
+        Python::initialize();
+        Python::attach(|py| {
+            let array = py
+                .eval(
+                    c_str!("__import__('numpy').arange(3, dtype='int32')"),
+                    None,
+                    None,
+                )
+                .unwrap();
+            let value = parse_owned_value(&array).unwrap();
+            assert_eq!(value.dtype(), crate::dtype::DType::I32);
+            assert_eq!(value.shape(), &[3]);
         });
     }
 }

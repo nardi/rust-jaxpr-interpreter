@@ -8,15 +8,15 @@ creates a Jaxpr for each equation that has key operands. The Jaxpr applies the p
 words and contains only primitives that the interpreter evaluates natively.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import lax
-from jax._src import core
-from jax._src.random import prng
 from jax.extend.core import ClosedJaxpr, JaxprEqn
+
+from . import _compat
 
 __all__ = ["is_key_dtype", "lower_key_equation"]
 
@@ -28,13 +28,12 @@ def is_key_dtype(dtype: object) -> bool:
 
 def _count_key_words(key_dtype: object) -> int:
     """Return the number of `uint32` words in a key, or raise for an unsupported implementation."""
-    implementation = key_dtype._impl  # type: ignore[attr-defined]
-    if implementation.name != "threefry2x32":
+    name = _compat.read_key_implementation_name(key_dtype)
+    if name != "threefry2x32":
         raise NotImplementedError(
-            f"The key implementation `{implementation.name}` is not supported. "
-            "Only `threefry2x32` is supported."
+            f"The key implementation `{name}` is not supported. Only `threefry2x32` is supported."
         )
-    return implementation.key_shape[0]
+    return _compat.read_key_word_shape(key_dtype)[0]
 
 
 def _lower_dynamic_slice(equation: JaxprEqn, word_count: int, operand, *indices):
@@ -89,35 +88,38 @@ def _lower_transpose(equation: JaxprEqn, word_count: int, operand):
     return equation.primitive.bind(operand, permutation=(*permutation, len(permutation)))
 
 
+def _lower_unstack(equation: JaxprEqn, word_count: int, operand):
+    """Apply `unstack` to the key words, with the trailing axis kept in each result."""
+    return equation.primitive.bind(operand, axis=equation.params["axis"])
+
+
 def _lower_random_seed(equation: JaxprEqn, word_count: int, seeds):
     """Create the key words for an array of integer seeds."""
-    return prng.random_seed_impl_base(seeds, impl=equation.params["impl"])
+    return _compat.create_seed_words(seeds, equation.params["impl"])
 
 
 def _lower_random_split(equation: JaxprEqn, word_count: int, keys):
     """Split each key into `shape` keys."""
     key_aval = equation.invars[0].aval
-    implementation = key_aval.dtype._impl
-    return prng.random_split_impl_base(
-        implementation, keys, key_aval.ndim, shape=equation.params["shape"]
-    )
+    return _compat.split_words(key_aval.dtype, keys, key_aval.ndim, equation.params["shape"])
 
 
 def _lower_random_fold_in(equation: JaxprEqn, word_count: int, keys, messages):
     """Mix each message into the matching key."""
     key_aval = equation.invars[0].aval
-    return prng.random_fold_in_impl_base(key_aval.dtype._impl, keys, messages, key_aval.shape)
+    return _compat.fold_in_words(key_aval.dtype, keys, messages, key_aval.shape)
 
 
 def _lower_random_bits(equation: JaxprEqn, word_count: int, keys):
     """Draw random bits of `bit_width` bits for each key."""
     key_aval = equation.invars[0].aval
-    return prng.random_bits_impl_base(
-        key_aval.dtype._impl,
+    return _compat.draw_bits_words(
+        key_aval.dtype,
         keys,
         key_aval.ndim,
-        bit_width=equation.params["bit_width"],
-        shape=equation.params["shape"],
+        equation.params["bit_width"],
+        equation.params["shape"],
+        equation.params.get("num_streams", 1),
     )
 
 
@@ -133,6 +135,7 @@ _RULES: dict[str, Callable[..., object]] = {
     "dynamic_slice": _lower_dynamic_slice,
     "dynamic_update_slice": _lower_dynamic_update_slice,
     "select_n": _lower_select_n,
+    "unstack": _lower_unstack,
 }
 """The function that lowers each supported primitive. It takes the equation, the number of words in
 a key and the inputs of the equation."""
@@ -159,15 +162,9 @@ def lower_key_equation(equation: JaxprEqn) -> ClosedJaxpr:
         raise NotImplementedError(f"The primitive `{name}` is not supported for key arrays.")
     word_count = _count_key_words(key_dtypes[0])
     abstract_inputs = [
-        jax.ShapeDtypeStruct(*_physical_shape_and_dtype(variable.aval))
+        jax.ShapeDtypeStruct(*_compat.read_physical_shape_and_dtype(variable.aval))
         for variable in equation.invars
     ]
     return jax.make_jaxpr(lambda *arguments: rule(equation, word_count, *arguments))(
         *abstract_inputs
     )
-
-
-def _physical_shape_and_dtype(aval: core.AbstractValue) -> tuple[Sequence[int], np.dtype]:
-    """Return the shape and dtype of the words that store an array of the type `aval`."""
-    physical = core.physical_aval(aval)
-    return physical.shape, physical.dtype

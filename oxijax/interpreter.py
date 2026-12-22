@@ -11,6 +11,7 @@ import jax.extend.core
 import jax.random
 import numpy as np
 
+from . import _compat
 from ._keys import is_key_dtype
 from ._native import NativeJaxpr
 from .config import config
@@ -74,7 +75,9 @@ class PreparedJaxpr:
                 arguments[position] = np.asarray(jax.random.key_data(arguments[position]))
         outputs = self._native_jaxpr.evaluate(*arguments)
         for position, dtype in self._key_output_dtypes:
-            outputs[position] = jax.random.wrap_key_data(outputs[position], impl=dtype._impl)
+            outputs[position] = jax.random.wrap_key_data(
+                outputs[position], impl=_compat.read_key_implementation_name(dtype)
+            )
         return outputs
 
 

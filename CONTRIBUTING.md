@@ -19,8 +19,9 @@ benchmarks and releases. [README.md](README.md) describes the package and its us
 | `.github/workflows/` | The CI workflow, which runs the checks and builds the wheels. |
 
 `rust-toolchain.toml` sets the Rust version, and rustup installs it on the first `cargo`
-command. `uv sync` installs the Python dependencies, and `uv run maturin develop --uv
---release` builds the extension module into the environment.
+command. The allocator needs a C compiler. `uv sync` installs the Python dependencies,
+and `uv run maturin develop --uv --release` builds the extension module into the
+environment.
 
 ## Code guidelines
 
@@ -47,9 +48,9 @@ These guidelines apply to all Rust code in the crate:
 
 `cargo fmt` formats the code, and `cargo clippy --all-targets -- -D warnings` must pass.
 
-`ruff format` formats the Python code, and `ruff check` must pass. The Python package
-complies with the [PresMod convention](https://github.com/nardi/presmod), and `presmod
-check` must pass.
+`ruff format` formats the Python code, and `ruff check` must pass. The Rust and the
+Python code comply with the [PresMod convention](https://github.com/nardi/presmod), and
+`presmod check` must pass.
 
 ## Tests and coverage
 

@@ -292,10 +292,15 @@ fn read_scalar_index(primitive: &str, value: &DynValue) -> PyResult<i64> {
 mod tests {
     //! Tests for the slicing primitives.
 
-    use super::*;
+    use super::{DynamicSlice, DynamicUpdateSlice, Split, StaticSlice};
+    use crate::dtype::DynValue;
     use crate::dtype::assert_value_eq;
     use ndarray::array;
+    use ndarray::{ArrayD, IxDyn};
+    use pyo3::PyResult;
+    use pyo3::exceptions::PyTypeError;
     use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::Python;
 
     /// Create a `float32` matrix with the values 0 up to 12 and the shape 3 by 4.
     fn matrix() -> DynValue<'static> {

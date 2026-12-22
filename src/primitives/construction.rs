@@ -314,10 +314,13 @@ fn create_index_array<T>(
 mod tests {
     //! Tests for the primitives that create an array.
 
-    use super::*;
+    use super::{Concatenate, Iota, Pad, Stack};
     use crate::dtype::assert_value_eq;
+    use crate::dtype::{DType, DynValue};
     use ndarray::array;
+    use pyo3::PyResult;
     use pyo3::exceptions::{PyTypeError, PyValueError};
+    use pyo3::prelude::Python;
 
     /// Assert that the result is an error of the type `E`.
     fn assert_error<E: pyo3::type_object::PyTypeInfo>(result: PyResult<impl std::fmt::Debug>) {

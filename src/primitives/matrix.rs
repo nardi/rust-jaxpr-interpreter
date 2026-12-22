@@ -160,10 +160,13 @@ mod tests {
     //! The tests convert arrays to `MatrixStack` values and back, and copy `faer` matrices into
     //! row-major blocks.
 
-    use super::*;
+    use super::{
+        ArrayD, CowArray, IxDyn, MatrixStack, Par, Real, use_sequential_decompositions,
+        write_row_major,
+    };
     use ndarray::array;
     use pyo3::exceptions::PyValueError;
-    use pyo3::prelude::*;
+    use pyo3::{PyErr, PyResult, Python};
 
     /// A `MatrixStack` splits the shape of an array into the batch shape and the matrix shape.
     #[test]

@@ -62,6 +62,8 @@ def test_incomplete_gamma_domain(function, dtype, assert_matches_jax):
         shapes.ravel()[keep],
         arguments.ravel()[keep],
         enable_x64=requires_x64(dtype),
+        # JAX 0.10 and JAX 0.11 or later return different values for an infinite shape.
+        ignore=lambda shape, argument: np.isinf(shape),
         **tolerances(dtype),
     )
 
@@ -138,6 +140,8 @@ def test_zeta_domain(dtype, assert_matches_jax):
         first.ravel(),
         second.ravel(),
         enable_x64=requires_x64(dtype),
+        # JAX 0.10 and JAX 0.12 return different values for an infinite offset.
+        ignore=lambda exponent, offset: offset == np.inf,
         **tolerances(dtype),
     )
 
@@ -168,6 +172,11 @@ def test_polygamma_domain(dtype, assert_matches_jax):
         first.ravel(),
         second.ravel(),
         enable_x64=requires_x64(dtype),
+        # JAX versions return different values for an infinite argument and for an argument of
+        # zero with order zero, which is the pole of `digamma`.
+        ignore=lambda order, argument: (
+            (np.isposinf(argument) & (order >= 1)) | ((argument == 0.0) & (order == 0.0))
+        ),
         absolute_tolerance=1e-4,
         relative_tolerance=1e-3,
     )

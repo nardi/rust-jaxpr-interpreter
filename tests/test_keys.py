@@ -59,3 +59,14 @@ def test_dynamic_slice_of_a_key_array_without_indices():
     )
     lowered = lower_key_equation(equation)
     assert lowered.jaxpr.eqns[0].primitive.name == "dynamic_slice"
+
+
+def test_unstack_of_a_key_array_matches_jax():
+    """The `unstack` primitive of a key array returns the keys that JAX returns."""
+
+    def f(key):
+        first, second, third = jnp.unstack(jax.random.split(key, 3))
+        return jax.random.uniform(first), jax.random.uniform(second), jax.random.uniform(third)
+
+    key = jax.random.key(3)
+    np.testing.assert_array_equal(ojx.jit(f)(key), jax.jit(f)(key))

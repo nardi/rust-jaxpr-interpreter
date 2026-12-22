@@ -126,7 +126,7 @@ impl Differentiable for f64 {
 
 /// A number with its derivative with respect to a parameter, for forward mode differentiation.
 #[derive(Debug, Clone, Copy)]
-struct Dual {
+pub(crate) struct Dual {
     /// The value.
     value: f64,
     /// The derivative of the value.
@@ -204,10 +204,10 @@ fn evaluate_lower_gamma_series<N: Differentiable>(a: f64, x: f64, tolerance: f64
 }
 
 /// Smallest magnitude that the continued fraction of Lentz allows for a value that it divides by.
-const SMALLEST_DIVISOR: f64 = 1e-300;
+pub(crate) const SMALLEST_DIVISOR: f64 = 1e-300;
 
 /// Replace a value that is nearly zero by `SMALLEST_DIVISOR`, so that a division by it is finite.
-fn avoid_zero<N: Differentiable>(value: N) -> N {
+pub(crate) fn avoid_zero<N: Differentiable>(value: N) -> N {
     if value.value().abs() < SMALLEST_DIVISOR {
         N::create_constant(SMALLEST_DIVISOR)
     } else {
@@ -344,7 +344,7 @@ pub(super) fn bessel_i1e(x: f64, tolerance: f64) -> f64 {
 
 /// The magnitude above which the asymptotic expansion replaces the power series of the Bessel
 /// functions. The series has only positive terms, so it is accurate until the terms overflow.
-const BESSEL_ASYMPTOTIC_START: f64 = 30.0;
+pub(crate) const BESSEL_ASYMPTOTIC_START: f64 = 30.0;
 
 /// Compute the scaled Bessel function of the given order, which is zero or one.
 fn evaluate_scaled_bessel(x: f64, order: u32, tolerance: f64) -> f64 {
@@ -627,7 +627,14 @@ mod tests {
     use ndarray::array;
     use pyo3::Python;
 
-    use super::*;
+    use super::{
+        BESSEL_ASYMPTOTIC_START, Differentiable, Dual, RegularizedIncompleteBeta, SMALLEST_DIVISOR,
+        SpecialFloat, avoid_zero, bessel_i0e, bessel_i1e, evaluate_in_double,
+        evaluate_pair_in_double, igamma, igamma_grad_a, igammac, polygamma,
+        regularized_incomplete_beta, zeta,
+    };
+    use crate::dtype::DynValue;
+    use std::f64::consts::PI;
 
     /// Assert that two numbers have a relative difference below `tolerance`.
     fn assert_close(actual: f64, expected: f64, tolerance: f64) {

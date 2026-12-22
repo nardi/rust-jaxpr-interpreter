@@ -201,10 +201,12 @@ impl TriangularSolve {
 mod tests {
     //! Tests for the `cholesky` and `triangular_solve` primitives.
 
-    use super::*;
-    use crate::dtype::assert_value_eq;
+    use super::{Cholesky, TriangularSolve};
+    use crate::dtype::{DynValue, assert_value_eq};
     use ndarray::{ArrayD, array};
+    use pyo3::PyResult;
     use pyo3::exceptions::{PyTypeError, PyValueError};
+    use pyo3::prelude::Python;
 
     /// Check that a result is an error of the given exception type.
     fn assert_error<T: std::fmt::Debug, E: pyo3::type_object::PyTypeInfo>(result: PyResult<T>) {

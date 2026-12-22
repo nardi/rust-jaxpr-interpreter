@@ -143,7 +143,9 @@ def test_unary_float_special_values(f, dtype, assert_matches_jax):
 def test_unary_float_out_of_domain(f, dtype, assert_matches_jax):
     """The inverse and special primitives match JAX at the boundary and outside of the domain."""
     values = np.array([-np.inf, -2.0, -1.0, -0.0, 0.0, 1.0, 1.5, 2.0, np.inf, np.nan], dtype=dtype)
-    assert_matches_jax(f, values, enable_x64=requires_x64(dtype))
+    # JAX versions return different values for `digamma` at zero.
+    ignore = (lambda value: value == 0.0) if f is jax.lax.digamma else None
+    assert_matches_jax(f, values, enable_x64=requires_x64(dtype), ignore=ignore)
 
 
 @pytest.mark.parametrize("dtype", FLOAT_DTYPES)
@@ -163,7 +165,13 @@ def test_digamma_poles_and_reflection(dtype, assert_matches_jax):
         [0.0, -0.0, -1.0, -2.0, -2.5, -0.5, -1e-30, 1e-30, 9.999, 10.0, 1e10, np.inf],
         dtype=dtype,
     )
-    assert_matches_jax(jax.lax.digamma, values, enable_x64=requires_x64(dtype))
+    assert_matches_jax(
+        jax.lax.digamma,
+        values,
+        enable_x64=requires_x64(dtype),
+        # JAX versions return different values at zero.
+        ignore=lambda value: value == 0.0,
+    )
 
 
 @pytest.mark.parametrize("dtype", INTEGER_DTYPES)
@@ -244,6 +252,8 @@ def test_digamma_on_grid(dtype, assert_matches_jax):
         jax.lax.digamma,
         values.astype(dtype),
         enable_x64=requires_x64(dtype),
+        # JAX versions return different values at zero.
+        ignore=lambda value: value == 0.0,
         absolute_tolerance=1e-6,
     )
 

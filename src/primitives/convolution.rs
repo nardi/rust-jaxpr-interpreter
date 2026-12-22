@@ -237,7 +237,7 @@ struct ConvolutionLayout {
 
 /// Compute the coordinates of all positions in a row-major shape, with the coordinates of one
 /// position in a row of the result. A shape without axes has one position and no coordinates.
-fn create_coordinate_table(shape: &[usize]) -> Vec<usize> {
+pub(crate) fn create_coordinate_table(shape: &[usize]) -> Vec<usize> {
     let count: usize = shape.iter().product();
     let mut table = Vec::with_capacity(count * shape.len());
     let mut coordinates = vec![0; shape.len()];
@@ -375,10 +375,13 @@ fn arrange_output_of<T: Copy>(array: &CowArray<T, IxDyn>, layout: &ConvolutionLa
 mod tests {
     //! Tests for the `conv_general_dilated` primitive.
 
-    use super::*;
+    use super::{Convolution, create_coordinate_table};
+    use crate::dtype::DynValue;
     use crate::dtype::assert_value_eq;
+    use ndarray::IxDyn;
     use ndarray::{ArrayD, array};
     use pyo3::exceptions::{PyTypeError, PyValueError};
+    use pyo3::prelude::Python;
 
     /// Create a `float32` value that counts up from one.
     fn counting_value(shape: &[usize]) -> DynValue<'static> {

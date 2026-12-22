@@ -31,7 +31,7 @@ pub(super) fn require_none(
 }
 
 /// Store an eigendecomposition in row-major blocks, or NaN if the decomposition failed.
-fn store_eigendecomposition<T: Real>(
+pub(crate) fn store_eigendecomposition<T: Real>(
     decomposition: Option<SelfAdjointEigen<T>>,
     vector_block: &mut [T],
     value_block: &mut [T],
@@ -48,7 +48,7 @@ fn store_eigendecomposition<T: Real>(
 }
 
 /// Store singular values in a block, or NaN if the computation failed.
-fn store_singular_values<T: Real>(values: Option<Vec<T>>, singular_block: &mut [T]) {
+pub(crate) fn store_singular_values<T: Real>(values: Option<Vec<T>>, singular_block: &mut [T]) {
     match values {
         Some(values) => singular_block.copy_from_slice(&values),
         None => singular_block.fill(T::nan()),
@@ -56,7 +56,7 @@ fn store_singular_values<T: Real>(values: Option<Vec<T>>, singular_block: &mut [
 }
 
 /// Store a singular value decomposition in row-major blocks, or NaN if the decomposition failed.
-fn store_singular_decomposition<T: Real>(
+pub(crate) fn store_singular_decomposition<T: Real>(
     decomposition: Option<FaerSvd<T>>,
     u_block: &mut [T],
     vt_block: &mut [T],
@@ -228,9 +228,17 @@ impl Svd {
 mod tests {
     //! Tests for the `eigh` and `svd` primitives.
 
-    use super::*;
+    use super::{
+        Eigh, Svd, require_none, store_eigendecomposition, store_singular_decomposition,
+        store_singular_values,
+    };
+    use crate::dtype::DynValue;
     use ndarray::array;
+    use pyo3::PyResult;
+    use pyo3::exceptions::PyNotImplementedError;
     use pyo3::exceptions::{PyTypeError, PyValueError};
+    use pyo3::prelude::{PyDictMethods, Python};
+    use pyo3::types::PyDict;
 
     /// Check that a result is an error of the given exception type.
     fn assert_error<T: std::fmt::Debug, E: pyo3::type_object::PyTypeInfo>(result: PyResult<T>) {

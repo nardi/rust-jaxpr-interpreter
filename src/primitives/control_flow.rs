@@ -156,7 +156,7 @@ pub struct Scan {
 }
 
 /// Remove the carry values from the body output values and return the values of the slices.
-fn split_slice_values(
+pub(crate) fn split_slice_values(
     output_values: &mut Vec<AbstractValue>,
     carry_count: usize,
 ) -> PyResult<Box<[AbstractValue]>> {
@@ -261,23 +261,22 @@ impl Scan {
 mod tests {
     //! Tests for the `while`, `cond` and `scan` primitives.
 
-    use super::*;
+    use super::{Cond, Scan, While, split_slice_values};
     use crate::dtype::DType;
+    use crate::dtype::DynValue;
     use crate::dtype::assert_value_eq;
+    use crate::jaxpr::ClosedJaxpr;
     use crate::jaxpr::{AbstractValue, Atom, InputVariable, Jaxpr};
     use ndarray::arr0;
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::{PyDictMethods, Python};
+    use pyo3::types::PyDict;
     use pyo3::types::PyList;
 
     /// Create a closed Jaxpr that has no variables, equations or outputs.
     fn empty_closed_jaxpr() -> ClosedJaxpr {
         ClosedJaxpr {
-            jaxpr: Jaxpr {
-                constant_variables: Box::new([]),
-                argument_variables: Box::new([]),
-                outputs: Box::new([]),
-                equations: Box::new([]),
-                variable_count: 0,
-            },
+            jaxpr: Jaxpr::new(Box::new([]), Box::new([]), Box::new([]), Box::new([]), 0),
             constants: Box::new([]),
         }
     }
