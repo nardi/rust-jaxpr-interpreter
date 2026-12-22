@@ -134,7 +134,16 @@ arrays.
 - Primitives that return their operands unchanged: `stop_gradient`,
   `optimization_barrier`, and the Equinox primitives `nonbatchable`,
   `nondifferentiable_backward` and `nontraceable`.
-- Reductions: `reduce_sum`, `reduce_max` and `reduce_and`.
+- Reductions: `reduce_sum`, `reduce_prod`, `reduce_max`, `reduce_min`, `reduce_and`,
+  `reduce_or`, `reduce_xor`, `argmax` and `argmin`. The `argmax` and `argmin` primitives
+  return the index of the first NaN if the operand contains a NaN. The `reduce_sum`
+  primitive uses pairwise summation for floating point values.
+- Cumulative primitives: `cumsum`, `cumprod`, `cummax`, `cummin` and `cumlogsumexp`,
+  with the `reverse` parameter.
+- Sorting primitives: `sort`, with several operands and several keys, and `top_k`. The
+  `sort` primitive is stable and places NaN last. The `top_k` primitive orders values by
+  the IEEE 754 total order.
+- The `reduce_precision` primitive, for `float32` and `float64`.
 - Shape primitives: `broadcast_in_dim`, `reshape`, `squeeze`, `transpose`, `rev`,
   `tile`, `concatenate`, `stack` and `pad`, with negative and interior padding.
 - Slicing primitives: `slice` with strides, `split`, `dynamic_slice` and

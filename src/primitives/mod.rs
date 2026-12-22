@@ -6,18 +6,22 @@
 //! rule to another Jaxpr, or compiles the primitive with XLA. If both fail, the parser raises
 //! `NotImplementedError` before any evaluation.
 
+mod arg_reduction;
 mod arithmetic;
 mod binary;
 mod clamp;
 mod construction;
 mod control_flow;
 mod conversion;
+mod cumulative;
 mod higher_order;
 mod identity;
+mod precision;
 mod reduction;
 mod selection;
 mod shape;
 mod slicing;
+mod sorting;
 mod unary;
 
 use pyo3::{
@@ -28,17 +32,21 @@ use pyo3::{
 
 use crate::dtype::DynValue;
 
+pub use arg_reduction::ArgReduction;
 pub use binary::BinaryOperation;
 pub use clamp::Clamp;
 pub use construction::{Concatenate, Iota, Pad, Stack};
 pub use control_flow::{Cond, While};
 pub use conversion::{BitcastConvertType, ConvertElementType};
+pub use cumulative::Cumulative;
 pub use higher_order::Call;
 pub use identity::Identity;
+pub use precision::ReducePrecision;
 pub use reduction::Reduction;
 pub use selection::SelectN;
 pub use shape::{BroadcastInDim, Reshape, Reverse, Squeeze, Tile, Transpose};
 pub use slicing::{DynamicSlice, DynamicUpdateSlice, Split, StaticSlice};
+pub use sorting::{Sort, TopK};
 pub use unary::UnaryOperation;
 
 /// A primitive with its parameters.
@@ -49,6 +57,11 @@ pub enum Primitive {
     ConvertElementType(ConvertElementType),
     BitcastConvertType(BitcastConvertType),
     Reduction(Reduction),
+    ArgReduction(ArgReduction),
+    Cumulative(Cumulative),
+    Sort(Sort),
+    TopK(TopK),
+    ReducePrecision(ReducePrecision),
     BroadcastInDim(BroadcastInDim),
     Reshape(Reshape),
     Squeeze(Squeeze),
@@ -82,6 +95,12 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
     if let Some(reduction) = Reduction::parse(name, parameters)? {
         return Ok(Primitive::Reduction(reduction));
     }
+    if let Some(reduction) = ArgReduction::parse(name, parameters)? {
+        return Ok(Primitive::ArgReduction(reduction));
+    }
+    if let Some(cumulative) = Cumulative::parse(name, parameters)? {
+        return Ok(Primitive::Cumulative(cumulative));
+    }
     if let Some(identity) = Identity::parse(name) {
         return Ok(Primitive::Identity(identity));
     }
@@ -95,6 +114,9 @@ pub fn parse_primitive(name: &str, parameters: &Bound<'_, PyDict>) -> PyResult<P
         "broadcast_in_dim" => Ok(Primitive::BroadcastInDim(BroadcastInDim::parse(
             parameters,
         )?)),
+        "sort" => Ok(Primitive::Sort(Sort::parse(parameters)?)),
+        "top_k" => Ok(Primitive::TopK(TopK::parse(parameters)?)),
+        "reduce_precision" => ReducePrecision::parse(parameters).map(Primitive::ReducePrecision),
         "reshape" => Ok(Primitive::Reshape(Reshape::parse(parameters)?)),
         "squeeze" => Ok(Primitive::Squeeze(Squeeze::parse(parameters)?)),
         "transpose" => Ok(Primitive::Transpose(Transpose::parse(parameters)?)),
@@ -131,6 +153,9 @@ impl Primitive {
             | Primitive::ConvertElementType(_)
             | Primitive::BitcastConvertType(_)
             | Primitive::Reduction(_)
+            | Primitive::ArgReduction(_)
+            | Primitive::Cumulative(_)
+            | Primitive::ReducePrecision(_)
             | Primitive::BroadcastInDim(_)
             | Primitive::Reshape(_)
             | Primitive::Squeeze(_)
@@ -147,6 +172,8 @@ impl Primitive {
             | Primitive::SelectN(_)
             | Primitive::Clamp(_) => 1,
             Primitive::Split(split) => split.output_count(),
+            Primitive::Sort(_) => input_count,
+            Primitive::TopK(_) => 2,
             Primitive::Identity(_) => input_count,
             Primitive::While(while_loop) => while_loop.output_count(input_count),
             Primitive::Cond(cond) => cond.output_count(),
@@ -177,6 +204,17 @@ impl Primitive {
             }
             Primitive::Reduction(reduction) => {
                 Ok(vec![reduction.evaluate(read_single_input(inputs)?)?])
+            }
+            Primitive::ArgReduction(reduction) => {
+                Ok(vec![reduction.evaluate(read_single_input(inputs)?)?])
+            }
+            Primitive::Cumulative(cumulative) => {
+                Ok(vec![cumulative.evaluate(read_single_input(inputs)?)?])
+            }
+            Primitive::Sort(sort) => sort.evaluate(inputs),
+            Primitive::TopK(top_k) => top_k.evaluate(read_single_input(inputs)?),
+            Primitive::ReducePrecision(precision) => {
+                Ok(vec![precision.evaluate(read_single_input(inputs)?)?])
             }
             Primitive::BroadcastInDim(broadcast) => {
                 Ok(vec![broadcast.evaluate(read_single_input(inputs)?)?])
@@ -483,5 +521,26 @@ mod tests {
         });
         let values = iota.evaluate(&[]).unwrap();
         assert_value_eq!(values[0], I32, array![0, 1, 2].into_dyn());
+    }
+
+    /// The `sort` primitive has one output for each input and `top_k` has two outputs.
+    #[test]
+    fn output_count_of_sorting_primitives() {
+        let sort = Primitive::Sort(Sort {
+            dimension: 0,
+            num_keys: 1,
+        });
+        let top_k = Primitive::TopK(TopK { k: 1, axis: 0 });
+        assert_eq!((sort.output_count(3), top_k.output_count(1)), (3, 2));
+    }
+
+    /// The `evaluate` method dispatches `top_k` and rejects two inputs for it.
+    #[test]
+    fn primitive_evaluate_dispatches_top_k() {
+        let primitive = Primitive::TopK(TopK { k: 1, axis: 0 });
+        let input = DynValue::I32(array![1, 3, 2].into_dyn().into());
+        let outputs = primitive.evaluate(std::slice::from_ref(&input)).unwrap();
+        assert_value_eq!(outputs[0], I32, array![3].into_dyn());
+        assert!(primitive.evaluate(&[input.view(), input.view()]).is_err());
     }
 }

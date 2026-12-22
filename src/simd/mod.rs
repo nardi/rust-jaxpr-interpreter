@@ -13,11 +13,20 @@ pub mod math;
 use std::mem::MaybeUninit;
 
 use ndarray::{ArrayD, CowArray, IxDyn};
+use num_traits::Float;
 use pulp::{Arch, Simd, WithSimd};
 
 /// Number of elements that `map_elements_with_fallback` processes before it checks for elements
 /// that need the fallback. A chunk of 4 byte elements fits in the L1 cache of the CPU.
 const FALLBACK_CHUNK_SIZE: usize = 2048;
+
+/// Number of independent accumulators in a vectorized reduction. The count is a multiple of the
+/// number of elements in one vector register for each instruction set. It is large enough that the
+/// CPU can execute several vector operations at the same time.
+const ACCUMULATOR_COUNT: usize = 32;
+
+/// Number of elements that `sum_blocks` adds into one block sum.
+pub const SUM_BLOCK_SIZE: usize = 1024;
 
 /// Append the items of `items` to `output`, without writing the new memory twice.
 ///
@@ -227,4 +236,88 @@ where
         return Some(create_array(right.shape(), output));
     }
     None
+}
+
+/// Loop that combines the elements of a slice with independent accumulators.
+struct FoldSlice<'a, Element, Function> {
+    values: &'a [Element],
+    identity: Element,
+    combine: Function,
+}
+
+impl<Element: Copy, Function: Fn(Element, Element) -> Element> WithSimd
+    for FoldSlice<'_, Element, Function>
+{
+    type Output = Element;
+
+    #[inline(always)]
+    fn with_simd<S: Simd>(self, _simd: S) -> Element {
+        let mut accumulators = [self.identity; ACCUMULATOR_COUNT];
+        let chunks = self.values.chunks_exact(ACCUMULATOR_COUNT);
+        let remainder = chunks.remainder();
+        for chunk in chunks {
+            for (accumulator, &value) in accumulators.iter_mut().zip(chunk) {
+                *accumulator = (self.combine)(*accumulator, value);
+            }
+        }
+        let mut total = accumulators.into_iter().fold(self.identity, &self.combine);
+        for &value in remainder {
+            total = (self.combine)(total, value);
+        }
+        total
+    }
+}
+
+/// Combine the elements of a slice with a function that is associative and commutative, and that
+/// has `identity` as its neutral element. The order of the combinations is not the order of the
+/// slice.
+pub fn fold_elements<Element: Copy>(
+    values: &[Element],
+    identity: Element,
+    combine: impl Fn(Element, Element) -> Element,
+) -> Element {
+    Arch::new().dispatch(FoldSlice {
+        values,
+        identity,
+        combine,
+    })
+}
+
+/// Loop that adds each block of `SUM_BLOCK_SIZE` elements of a slice into a block sum.
+struct SumBlocks<'a, Element> {
+    values: &'a [Element],
+}
+
+impl<Element: Float> WithSimd for SumBlocks<'_, Element> {
+    type Output = Vec<Element>;
+
+    #[inline(always)]
+    fn with_simd<S: Simd>(self, _simd: S) -> Vec<Element> {
+        let mut sums = Vec::with_capacity(self.values.len().div_ceil(SUM_BLOCK_SIZE));
+        for block in self.values.chunks(SUM_BLOCK_SIZE) {
+            let mut accumulators = [Element::zero(); ACCUMULATOR_COUNT];
+            let chunks = block.chunks_exact(ACCUMULATOR_COUNT);
+            let remainder = chunks.remainder();
+            for chunk in chunks {
+                for (accumulator, &value) in accumulators.iter_mut().zip(chunk) {
+                    *accumulator = *accumulator + value;
+                }
+            }
+            let mut total = Element::zero();
+            for accumulator in accumulators {
+                total = total + accumulator;
+            }
+            for &value in remainder {
+                total = total + value;
+            }
+            sums.push(total);
+        }
+        sums
+    }
+}
+
+/// Add the elements of a slice in blocks of `SUM_BLOCK_SIZE` elements and return the sum of each
+/// block.
+pub fn sum_blocks<Element: Float>(values: &[Element]) -> Vec<Element> {
+    Arch::new().dispatch(SumBlocks { values })
 }
