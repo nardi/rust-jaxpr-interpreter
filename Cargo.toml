@@ -31,5 +31,5 @@ package = "oxijax"
 [package.metadata.presmod.lint.per-path-rules]
 # `Primitive` contains the nested Jaxprs of the higher-order primitives, and a `Jaxpr` contains
 # equations that use a `Primitive`. This import cycle is inherent in the data model.
-"src/jaxpr.rs" = { PM014 = "off" }
-"src/primitives/mod.rs" = { PM014 = "off" }
+"src/jaxpr.rs" = { PMS003 = "off" }
+"src/primitives/mod.rs" = { PMS003 = "off" }
